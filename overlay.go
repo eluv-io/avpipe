@@ -65,6 +65,24 @@ func overlayImageNames(p *goavpipe.OverlayParams) []string {
 	return names
 }
 
+// overlayImageIndex returns the C library index of every image name. The C side keeps a picture once, so a name
+// whose bytes repeat an earlier name's has that name's index.
+func overlayImageIndex(p *goavpipe.OverlayParams) map[string]int {
+	index := make(map[string]int, len(p.Images))
+	var distinct []string // one name per picture, at its index
+	for _, name := range overlayImageNames(p) {
+		i := 0
+		for i < len(distinct) && !bytes.Equal(p.Images[distinct[i]], p.Images[name]) {
+			i++
+		}
+		if i == len(distinct) {
+			distinct = append(distinct, name)
+		}
+		index[name] = i
+	}
+	return index
+}
+
 // overlaySlotIndex returns the position of the slot called name, overlaySlotNone if there is none.
 func overlaySlotIndex(p *goavpipe.OverlayParams, name string) int {
 	for i, s := range p.Slots {
@@ -118,16 +136,15 @@ func overlayCheckLayout(p *goavpipe.OverlayParams) (map[string]int, error) {
 		return nil, fmt.Errorf("no slots")
 	}
 
-	images := make(map[string]int, len(p.Images))
-	for i, name := range overlayImageNames(p) {
+	for _, name := range overlayImageNames(p) {
 		if name == "" || len(p.Images[name]) == 0 {
 			return nil, fmt.Errorf("image %q is empty", name)
 		}
 		if _, err := png.DecodeConfig(bytes.NewReader(p.Images[name])); err != nil {
 			return nil, fmt.Errorf("image %q is not a PNG: %w", name, err)
 		}
-		images[name] = i
 	}
+	images := overlayImageIndex(p)
 
 	// The slot a text or clock slot is placed in may come after it in the list
 	imageSlots := make(map[string]int, len(p.Slots))
@@ -193,8 +210,14 @@ func overlayCheckLayout(p *goavpipe.OverlayParams) (map[string]int, error) {
 	return images, nil
 }
 
+// freeCOverlay frees what setCOverlay allocated in cparams. The C job works on its own copy of the params, made
+// before xc, xc_init, mux or probe return, so this is called once that call is back.
+func freeCOverlay(cparams *C.xcparams_t) {
+	C.overlay_free(&cparams.overlay)
+}
+
 // setCOverlay copies the layout and the image library into cparams. C copies every string, so the C strings made
-// here are freed before returning.
+// here are freed before returning. The caller frees the result with freeCOverlay, also after an error.
 func setCOverlay(cparams *C.xcparams_t, p *goavpipe.OverlayParams) error {
 	images, err := overlayCheckLayout(p)
 	if err != nil {
@@ -250,7 +273,7 @@ func newOverlayEncoder(p *goavpipe.OverlayParams) *overlayEncoder {
 	for i, s := range p.Slots {
 		e.slots[s.Name] = i
 	}
-	for i, name := range overlayImageNames(p) {
+	for name, i := range overlayImageIndex(p) {
 		e.images[name] = i
 	}
 	return e

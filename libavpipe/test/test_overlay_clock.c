@@ -49,6 +49,21 @@ test_game_shows_tenths_under_a_minute(void)
     TEST_ASSERT_EQUAL_STRING("0.0", clock_text(ov_clock_game, 0, 0, 0, 0));
 }
 
+/* A countdown never reads 60.0: the tenth below a minute is still 1:00, as the second above it is */
+static void
+test_game_passes_a_minute_without_60_0(void)
+{
+    TEST_ASSERT_EQUAL_STRING("1:01", clock_text(ov_clock_game, 60001, 0, 0, 0));
+    TEST_ASSERT_EQUAL_STRING("1:00", clock_text(ov_clock_game, 60000, 1, 0, 1));
+    TEST_ASSERT_EQUAL_STRING("1:00", clock_text(ov_clock_game, 60000, 1, 0, 99));
+    TEST_ASSERT_EQUAL_STRING("59.9", clock_text(ov_clock_game, 60000, 1, 0, 100));
+    TEST_ASSERT_EQUAL_STRING("59.9", clock_text(ov_clock_game, 60000, 1, 0, 199));
+    TEST_ASSERT_EQUAL_STRING("59.8", clock_text(ov_clock_game, 60000, 1, 0, 200));
+    /* Counting up, tenths are cut off and a minute reads 1:00 from 60.000 on */
+    TEST_ASSERT_EQUAL_STRING("59.9", clock_text(ov_clock_game, 0, 1, 1, 59999));
+    TEST_ASSERT_EQUAL_STRING("1:00", clock_text(ov_clock_game, 0, 1, 1, 60000));
+}
+
 /* A shot clock is cut off: it reads 5 for the whole second from 5.999 down to 5.000, then 4.9 */
 static void
 test_shot_is_cut_off(void)
@@ -73,6 +88,7 @@ main(void)
     UNITY_BEGIN();
     RUN_TEST(test_mmss_counts_the_second_it_is_in);
     RUN_TEST(test_game_shows_tenths_under_a_minute);
+    RUN_TEST(test_game_passes_a_minute_without_60_0);
     RUN_TEST(test_shot_is_cut_off);
     return UNITY_END();
 }

@@ -300,6 +300,7 @@ typedef struct ov_state_t {
     struct AVFilterContext **text_ctx;  // [nslots] drawtext filter of each text/clock slot, NULL otherwise
     char        **text_sent;    // [nslots] text last sent to each drawtext
     int         commands;       // send_command calls made
+    int         bound;          // overlay_bind() succeeded: the filter graph is configured and can be drained
 
     /* Image slots are drawn into one straight-alpha RGBA canvas, the bounding box of their rects, converted to the
      * encoder's pixel format with alpha and fed to an overlay filter. Images are decoded when a slot first shows

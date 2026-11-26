@@ -184,6 +184,16 @@ overlay_apply(
     xcparams_t *params,
     AVFrame *frame);
 
+/**
+ * @brief   End both inputs of the overlay filter, the video and the canvas, so that the frame it still holds comes
+ *          out. Call once, after the last frame was pushed; the caller then drains the buffer sink.
+ * @return  1 when the sources were closed and the graph has to be drained; 0 when there is nothing to drain: no
+ *          overlay, no image slots, or a graph that overlay_bind() never saw configured.
+ */
+int
+overlay_close_sources(
+    coderctx_t *decoder_context);
+
 void
 overlay_free_state(
     coderctx_t *decoder_context);

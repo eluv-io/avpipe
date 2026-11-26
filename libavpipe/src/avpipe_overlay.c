@@ -340,7 +340,7 @@ overlay_validate(
     }
     for (int i = 0; i < ov->nslots; i++) {
         ov_slot_t *slot = &ov->slots[i];
-        if (slot->size <= 0 || slot->h < 0 || slot->fade_ms < 0) {
+        if (slot->size <= 0 || slot->h < 0 || slot->aspect < 0 || slot->fade_ms < 0) {
             elv_err("Overlay: slot=%d needs a size, url=%s", i, url);
             return eav_param;
         }
@@ -358,8 +358,8 @@ overlay_validate(
             }
             break;
         case ov_slot_image:
-            if (slot->h <= 0) {
-                elv_err("Overlay: slot=%d is an image slot and needs a height, url=%s", i, url);
+            if (slot->h <= 0 && slot->aspect <= 0) {
+                elv_err("Overlay: slot=%d is an image slot and needs a height or an aspect, url=%s", i, url);
                 return eav_param;
             }
             if (slot->default_image < OV_IMAGE_HIDDEN || slot->default_image >= ov->nimages) {
@@ -1079,6 +1079,7 @@ overlay_bind(
         }
     }
 
+    st->bound = 1;
     elv_log("Overlay: bound timescale=%"PRId64" stream_tb=%d/%d url=%s",
         ov->timescale, st->tb.num, st->tb.den, params->url);
     return eav_success;
@@ -1111,7 +1112,10 @@ ov_clock_text(
             snprintf(buf, buf_sz, "%"PRId64, ms / 1000);
         return;
     }
-    if ((slot->clock_format == ov_clock_game && ms < 60000) || (slot->clock_format == ov_clock_shot && ms < 5000)) {
+    /* A countdown's tenths are rounded up, so the last tenth below a minute would read 60.0: it stays 1:00 */
+    int64_t game_tenths_below = clock->up ? 60000 : 59901;
+    if ((slot->clock_format == ov_clock_game && ms < game_tenths_below) ||
+        (slot->clock_format == ov_clock_shot && ms < 5000)) {
         int64_t tenths = clock->up ? ms / 100 : (ms + 99) / 100;
         snprintf(buf, buf_sz, "%"PRId64".%"PRId64, tenths / 10, tenths % 10);
         return;
@@ -1251,7 +1255,8 @@ overlay_close_sources(
     coderctx_t *decoder_context)
 {
     ov_state_t *st = decoder_context->overlay;
-    if (!st || !st->canvas_src)
+    /* A job that failed while its graph was built has a canvas source in a graph that was never configured */
+    if (!st || !st->canvas_src || !st->bound)
         return 0;
     int ret = av_buffersrc_add_frame_flags(decoder_context->video_buffersrc_ctx, NULL, 0);
     if (ret < 0)

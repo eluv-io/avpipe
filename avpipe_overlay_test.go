@@ -482,6 +482,77 @@ func TestOverlayAlphaBlend(t *testing.T) {
 // TestOverlayImageAlign: an image slot's align says which edge of the drawn image X anchors, as it does for text.
 // The image is taller than its rect, so it is fitted by height and narrower than the rect: left starts it at X,
 // center puts its middle on X and right ends it at X. In a cross-fade each image keeps its own place.
+// TestOverlayImageAspectOnly places an image slot that has an aspect and no h: its rect is as wide as size and as
+// tall as the aspect makes it.
+func TestOverlayImageAspectOnly(t *testing.T) {
+	url := videoBigBuckBunnyPath
+	checkFileExists(t, url)
+
+	images := map[string][]byte{"wide": overlaySolidPNG(t, 120, 60, color.NRGBA{255, 0, 255, 255})}
+	events := []goavpipe.OverlayEvent{overlayEvent(1, 0, false,
+		map[string]goavpipe.SlotValue{"mark": goavpipe.ImageValue("wide")})}
+	isMark := func(c color.RGBA) bool { return c.R > 170 && c.B > 170 && c.G < 100 }
+	const x, y, size, aspect = 0.25, 0.2, 0.5, 2.0
+	overlay := &goavpipe.OverlayParams{
+		Timescale: 30000,
+		Images:    images,
+		Slots:     []goavpipe.OverlaySlot{{Name: "mark", Type: goavpipe.OverlaySlotImage, X: x, Y: y, Size: size, Aspect: aspect}},
+	}
+	outPath := path.Join(baseOutPath, fn())
+	xcTest2(t, outPath, overlayExtractParams(url, overlay, events, overlayFrame15), nil)
+	img := overlayFrame(t, outPath, overlayFrame15)
+	// The rect's height as a fraction of the frame's
+	h := size / aspect * float64(img.Bounds().Dx()) / float64(img.Bounds().Dy())
+	require.Less(t, y+h, 1.0)
+	for _, probe := range []struct {
+		fx, fy float64
+		want   bool
+	}{
+		{x + 0.1*size, y + 0.1*h, true},
+		{x + 0.9*size, y + 0.9*h, true},
+		{x - 0.1*size, y + 0.5*h, false},
+		{x + 1.1*size, y + 0.5*h, false},
+		{x + 0.5*size, y + 1.15*h, false},
+	} {
+		c := overlayPixel(img, probe.fx, probe.fy)
+		assert.Equal(t, probe.want, isMark(c), "at %.3f,%.3f got %v", probe.fx, probe.fy, c)
+	}
+}
+
+// TestOverlaySamePictureTwice has one picture in the library under two names. The C side keeps it once, so the
+// names after it have a lower index there than their place in the list.
+func TestOverlaySamePictureTwice(t *testing.T) {
+	url := videoBigBuckBunnyPath
+	checkFileExists(t, url)
+
+	magenta := overlaySolidPNG(t, 60, 60, color.NRGBA{255, 0, 255, 255})
+	images := map[string][]byte{
+		"a":     magenta,
+		"again": append([]byte(nil), magenta...),
+		"z":     overlaySolidPNG(t, 60, 60, color.NRGBA{30, 200, 30, 255}),
+	}
+	events := []goavpipe.OverlayEvent{overlayEvent(1, 0, false, map[string]goavpipe.SlotValue{
+		"one": goavpipe.ImageValue("again"), "two": goavpipe.ImageValue("z")})}
+	overlay := &goavpipe.OverlayParams{
+		Timescale: 30000,
+		Images:    images,
+		Slots: []goavpipe.OverlaySlot{
+			{Name: "one", Type: goavpipe.OverlaySlotImage, X: 0.1, Y: 0.2, Size: 0.2, H: 0.2},
+			{Name: "two", Type: goavpipe.OverlaySlotImage, X: 0.6, Y: 0.2, Size: 0.2, H: 0.2},
+			{Name: "three", Type: goavpipe.OverlaySlotImage, X: 0.1, Y: 0.6, Size: 0.2, H: 0.2, Default: "z"},
+		},
+	}
+	outPath := path.Join(baseOutPath, fn())
+	xcTest2(t, outPath, overlayExtractParams(url, overlay, events, overlayFrame15), nil)
+	img := overlayFrame(t, outPath, overlayFrame15)
+	isMagenta := func(c color.RGBA) bool { return c.R > 170 && c.B > 170 && c.G < 100 }
+	isGreen := func(c color.RGBA) bool { return c.G > 140 && c.R < 110 && c.B < 110 }
+	one, two, three := overlayPixel(img, 0.13, 0.3), overlayPixel(img, 0.63, 0.3), overlayPixel(img, 0.13, 0.7)
+	assert.True(t, isMagenta(one), "the second name of the picture: got %v", one)
+	assert.True(t, isGreen(two), "the name after it, in an event: got %v", two)
+	assert.True(t, isGreen(three), "the name after it, as a slot default: got %v", three)
+}
+
 func TestOverlayImageAlign(t *testing.T) {
 	url := videoBigBuckBunnyPath
 	checkFileExists(t, url)
@@ -688,6 +759,11 @@ func TestOverlayBadEvents(t *testing.T) {
 		p.Overlay.Images = map[string][]byte{"bg": []byte("not a png")}
 	})
 	assert.True(t, errors.Is(err, avpipe.EAV_PARAM), "bad library image: got %v", err)
+
+	// A colour ffmpeg does not know fails the filter graph, here one with image slots, whose canvas source is
+	// then in a graph that was never configured
+	err = run("unknown-colour", func(p *goavpipe.XcParams) { p.Overlay.Slots[2].Color = "notacolour" })
+	assert.True(t, errors.Is(err, avpipe.EAV_FILTER_INIT), "unknown colour: got %v", err)
 
 	err = run("no-source", func(p *goavpipe.XcParams) { p.Events = nil })
 	assert.True(t, errors.Is(err, avpipe.EAV_PARAM), "no source: got %v", err)

@@ -1038,6 +1038,7 @@ func getCParams(params *goavpipe.XcParams) (*C.xcparams_t, error) {
 
 	if params.Overlay != nil {
 		if err := setCOverlay(cparams, params.Overlay); err != nil {
+			freeCOverlay(cparams)
 			return nil, fmt.Errorf("overlay: %w", err)
 		}
 	}
@@ -1076,6 +1077,7 @@ func Xc(params *goavpipe.XcParams) error {
 		goavpipe.Log.Error(op, err, "reason", "bad params", "XcParams", params)
 		return EAV_PARAM
 	}
+	defer freeCOverlay(cparams)
 
 	// The event source is owned here: closed and its handle deleted once xc returns
 	eventSource, err := newEventSource(params)
@@ -1117,6 +1119,7 @@ func Mux(params *goavpipe.XcParams) error {
 		goavpipe.Log.Error(op, err, "reason", "bad params", "XcParams", params)
 		return EAV_PARAM
 	}
+	defer freeCOverlay(cparams)
 
 	rc := C.mux((*C.xcparams_t)(unsafe.Pointer(cparams)))
 
@@ -1187,6 +1190,7 @@ func Probe(params *goavpipe.XcParams) (*goavpipe.ProbeInfo, error) {
 		goavpipe.Log.Error(op, err, "reason", "bad params", "XcParams", params)
 		return nil, EAV_PARAM
 	}
+	defer freeCOverlay(cparams)
 
 	// Extract MP4 codec info before the C probe while the input opener is still accessible.
 	// After C.probe returns, InCloser has already fired and cleared the URL table entry, so
@@ -1474,6 +1478,7 @@ func XcInit(params *goavpipe.XcParams) (handle int32, retErr error) {
 		goavpipe.Log.Error(op, err, "reason", "bad params", "XcParams", params)
 		return -1, EAV_PARAM
 	}
+	defer freeCOverlay(cparams)
 	initCEventSource(cparams, job.eventSource)
 
 	var cHandle C.int32_t
