@@ -74,6 +74,12 @@ int
 mux(
     xcparams_t *params);
 
+/** Point the job at its Go event source: AVPipeEventAt with this handle answers every consumer's per-frame ask. */
+void
+init_event_source(
+    xcparams_t *params,
+    uintptr_t handle);
+
 /**
  * @brief   Returns pixel format name.
  *
