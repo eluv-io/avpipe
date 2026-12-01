@@ -20,11 +20,10 @@
  * --start N decodes from the beginning and discards frames before N, so the frame index used
  * to find the metadata stays exact.
  *
- * Build (Linux, FFmpeg development libraries via pkg-config):
+ * Build (Linux, FFmpeg development libraries via pkg-config; see Makefile):
  *   cd augmentors/tgi
- *   cc -std=c11 -Wall -Wextra -O2 sample.c -o sample \
- *      $(pkg-config --cflags --libs libavformat libavcodec libavutil libswscale) \
- *      -L. -lsfa_node -Wl,-rpath,'$ORIGIN'
+ *   make                       # libsfa_node.so in this directory
+ *   make SFA_LIB_DIR=<dir>     # or wherever libsfa_node.so is
  *
  * Exit status is 0 when the whole range was processed and no frame failed.
  */
