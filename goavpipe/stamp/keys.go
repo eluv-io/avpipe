@@ -25,6 +25,15 @@ func (k Keys) setTimer(name string, c goavpipe.ClockState, pts int64) {
 	k[name] = Timer{ClockState: c, Pts: pts}
 }
 
+// copy returns a copy of the keys. The values are not shared: each is a plain value.
+func (k Keys) copy() Keys {
+	out := make(Keys, len(k))
+	for name, v := range k {
+		out[name] = v
+	}
+	return out
+}
+
 // KeyKind is the type of a key's value.
 type KeyKind int
 
@@ -35,8 +44,8 @@ const (
 	KeyTimer
 )
 
-// Feed decodes one in-band data format into keys. ANC hands it the ancillary packets of every PES and stamps an
-// event whenever what the layout's bindings show of the keys has changed. A feed is used by one ANC.
+// Feed decodes one in-band data format into keys. ANCKeys hands it the ancillary packets of every PES and makes
+// a key record of what changed whenever the feed says so. A feed is used by one ANCKeys, or one ANC.
 type Feed interface {
 	// KeyKinds lists every key the feed can publish, with its kind. Bindings are checked against it, so a binding
 	// that names a key the feed does not have is refused when the stamper is set up. The map is not modified.
@@ -51,10 +60,10 @@ type Feed interface {
 	Decode(pkts []anc.Packet, srcPts int64, c *FeedContext) (messages, damaged int, err error)
 }
 
-// FeedContext is what ANC hands a Feed for one PES.
+// FeedContext is what ANCKeys hands a Feed for one PES.
 type FeedContext struct {
 	Keys      Keys
 	Timescale int64                    // of the pts given to Emit and kept in a Timer
 	Pts       func(srcPts int64) int64 // a pts of the source in Timescale
-	Emit      func(pts int64)          // snapshot the keys at pts
+	Emit      func(pts int64)          // record what changed in the keys, as of pts
 }
