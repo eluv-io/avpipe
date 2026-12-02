@@ -22,7 +22,9 @@ type Bindings struct {
 	// must not block for long. The picture arrives later through Log.PutAsset(hash, png), and the job waits for
 	// it: a log with an asset fetcher answers not yet for a hash it does not hold, so set one, a no-op will do.
 	Render func(hash string, state map[string]any)
-	// ToleranceMs: a running clock within this of what the previous event predicts makes no new event. 0 = 50.
+	// ToleranceMs is the ANCKeys.ToleranceMs of the ANC these bindings are used with: a running clock within this
+	// of what its last record predicts makes no new record, and so no event. 0 = 50. A Stamper does not read
+	// it: a stored key stream has the tolerance it was recorded with.
 	ToleranceMs int64
 
 	slots     []boundSlot
@@ -308,7 +310,7 @@ func StateHash(state map[string]any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ClockSlots lists the slots bound to a timer, in layout order. They get the tolerance rule.
+// ClockSlots lists the slots bound to a timer, in layout order.
 func (b *Bindings) ClockSlots() []string {
 	var slots []string
 	for _, s := range b.slots {
@@ -336,11 +338,4 @@ func (b *Bindings) SlotNames() []string {
 		names = append(names, s.name)
 	}
 	return names
-}
-
-func (b *Bindings) tolerance() int64 {
-	if b.ToleranceMs == 0 {
-		return 50
-	}
-	return b.ToleranceMs
 }
