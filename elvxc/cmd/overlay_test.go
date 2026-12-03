@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/eluv-io/avpipe/goavpipe"
+	"github.com/eluv-io/avpipe/goavpipe/stamp"
 )
 
 func writeOverlaySpecDir(t *testing.T, spec string) string {
@@ -361,5 +362,53 @@ func TestOverlayStamperPicture(t *testing.T) {
 	assert.Equal(t, goavpipe.StatusReady, status)
 	assert.Equal(t, pic, b)
 	_, _, err = job.Asset("nope")
+	assert.Error(t, err)
+}
+
+// A keys file written by writeKeysFile and bound by stampKeys: the events are the layout's, in the file's
+// timescale, and the log is ended.
+func TestStampKeysFile(t *testing.T) {
+	h := stamp.KeyHeader{Timescale: 90000, Kinds: map[string]stamp.KeyKind{
+		"score_home": stamp.KeyNumber, "score_away": stamp.KeyNumber, "clock": stamp.KeyTimer, "period": stamp.KeyString}}
+	recs := []stamp.KeyRecord{
+		{Pts: 9000, Full: true, Set: stamp.Keys{"score_home": 0, "score_away": 0, "period": "1st",
+			"clock": stamp.Timer{ClockState: goavpipe.ClockState{Ms: 720000}}}},
+		{Pts: 18000, Set: stamp.Keys{"clock": stamp.Timer{ClockState: goavpipe.ClockState{Ms: 720000, Running: true}}}},
+		{Pts: 27000, Set: stamp.Keys{"period": "2nd"}}, // no slot of the layout shows it
+		{Pts: 108000, Set: stamp.Keys{"score_home": 2}},
+	}
+	path := filepath.Join(t.TempDir(), "keys.jsonl")
+	require.NoError(t, writeKeysFile(path, h, recs, 200000))
+	f, err := os.Open(path)
+	require.NoError(t, err)
+	defer f.Close()
+	r, err := stamp.NewKeyLineReader(f)
+	require.NoError(t, err)
+
+	layout := &goavpipe.OverlayParams{Slots: []goavpipe.OverlaySlot{
+		{Name: "score", Type: goavpipe.OverlaySlotText, Font: "f"},
+		{Name: "clock", Type: goavpipe.OverlaySlotClock, Font: "f"},
+	}}
+	bindings, err := stamp.NewBindings(r.Header().WithDefaults(stamp.DefaultVenueMapping().Bindings()), layout, nil)
+	require.NoError(t, err)
+	eventLog := stamp.NewLog(goavpipe.KindOverlay)
+	n, err := stampKeys(r, eventLog, bindings)
+	require.NoError(t, err)
+	assert.Equal(t, 4, n)
+
+	events := eventLog.Events(goavpipe.KindOverlay)
+	require.Len(t, events, 3)
+	last := events[2].(goavpipe.OverlayEvent)
+	assert.Equal(t, int64(108000), last.Pts)
+	assert.Equal(t, "2 - 0", *last.Slots["score"].Text, "the venue feed's default binding of a slot named score")
+	assert.Equal(t, goavpipe.ClockState{Ms: 719000, Running: true}, *last.Slots["clock"].Clock,
+		"the clock carried from its record, one second on")
+	_, status, err := eventLog.Source(0).At(goavpipe.KindOverlay, 1<<40)
+	require.NoError(t, err)
+	assert.NotEqual(t, goavpipe.StatusNotYet, status, "the log is ended")
+
+	// A layout that binds a key the file does not have is refused
+	_, err = stamp.NewBindings(r.Header(), &goavpipe.OverlayParams{Slots: []goavpipe.OverlaySlot{
+		{Name: "x", Type: goavpipe.OverlaySlotText, Font: "f", From: &goavpipe.OverlayBinding{Key: "home"}}}}, nil)
 	assert.Error(t, err)
 }

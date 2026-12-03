@@ -3,6 +3,8 @@ package stamp
 import (
 	"fmt"
 	"io"
+
+	"github.com/eluv-io/avpipe/goavpipe"
 )
 
 // KeyHeader describes a key stream: timed key/value records, as a feed or a producer made them, with nothing in
@@ -18,6 +20,28 @@ type KeyHeader struct {
 	// key, or sets a value that does not fit the key's kind, is refused by a writer and by a reader.
 	Kinds map[string]KeyKind
 }
+
+// KeyKinds is the header's Kinds. With DefaultBindings it makes a header a KeySet, so that NewBindings checks a
+// layout against the stored stream it is to be drawn from.
+func (h KeyHeader) KeyKinds() map[string]KeyKind { return h.Kinds }
+
+// DefaultBindings is nil: a stored stream says nothing about slots. A slot without a binding of its own then
+// shows the key of its name. See WithDefaults.
+func (h KeyHeader) DefaultBindings() map[string]goavpipe.OverlayBinding { return nil }
+
+// WithDefaults is the header's keys with defaults as the bindings of slots that have none, by slot name: those
+// of the feed the stream was recorded from (Feed.DefaultBindings, VenueMapping.Bindings).
+func (h KeyHeader) WithDefaults(defaults map[string]goavpipe.OverlayBinding) KeySet {
+	return keySet{kinds: h.Kinds, defaults: defaults}
+}
+
+type keySet struct {
+	kinds    map[string]KeyKind
+	defaults map[string]goavpipe.OverlayBinding
+}
+
+func (k keySet) KeyKinds() map[string]KeyKind                        { return k.kinds }
+func (k keySet) DefaultBindings() map[string]goavpipe.OverlayBinding { return k.defaults }
 
 // KeyRecord is one change of a key stream: the keys set and the keys unset at Pts. A stream's records are in Pts
 // order, and each is final: nothing later in the stream changes what applies before its Pts.

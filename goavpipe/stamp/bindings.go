@@ -14,7 +14,7 @@ import (
 )
 
 // Bindings turn Keys into the slot values of an overlay event: the bindings of a layout's slots (see
-// goavpipe.OverlayBinding), checked against the feed that publishes the keys. A slot that is not bound is not in
+// goavpipe.OverlayBinding), checked against the keys of the feed or the stored stream they are used with. A slot that is not bound is not in
 // the events, so it keeps what the layout gives it, an image slot its default picture.
 type Bindings struct {
 	// Render is called once per distinct picture of a template binding, with the hash that names the picture and
@@ -45,20 +45,21 @@ type textPart struct {
 	key string
 }
 
-// NewBindings makes the bindings of layout for feed. A slot's binding is its From. Without one it is named's
-// entry for the slot's name. named nil stands for the feed's defaults: a text or clock slot they do not cover
-// then binds to the key of its own name when the feed publishes one, and an image slot is left unbound. An entry
-// of named for a slot the layout does not have is left out. A binding that does not fit its slot's type, or
-// names a key the feed does not publish, is an error, as is an image name the layout's library does not hold.
+// NewBindings makes the bindings of layout for keys: a Feed, or the header of a stored key stream. A slot's
+// binding is its From. Without one it is named's entry for the slot's name. named nil stands for the key set's
+// defaults: a text or clock slot they do not cover then binds to the key of its own name when the set has one,
+// and an image slot is left unbound. An entry of named for a slot the layout does not have is left out. A binding
+// that does not fit its slot's type, or names a key the set does not have, is an error, as is an image name the
+// layout's library does not hold.
 //
-// With layout nil the slots are named's (or the feed's defaults): a text slot for a Key or Text binding and a
+// With layout nil the slots are named's (or the key set's defaults): a text slot for a Key or Text binding and a
 // clock slot for a Timer.
-func NewBindings(feed Feed, layout *goavpipe.OverlayParams, named map[string]goavpipe.OverlayBinding) (*Bindings, error) {
+func NewBindings(keys KeySet, layout *goavpipe.OverlayParams, named map[string]goavpipe.OverlayBinding) (*Bindings, error) {
 	b := &Bindings{requested: map[string]bool{}}
-	kinds := feed.KeyKinds()
+	kinds := keys.KeyKinds()
 	byName := named == nil
 	if named == nil {
-		named = feed.DefaultBindings()
+		named = keys.DefaultBindings()
 	}
 	add := func(name, typ string, bind goavpipe.OverlayBinding) error {
 		s := boundSlot{name: name, typ: typ, b: bind}

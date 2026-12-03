@@ -44,15 +44,21 @@ const (
 	KeyTimer
 )
 
+// KeySet is the keys a layout's bindings are checked against: those a feed can publish, or those a stored key
+// stream holds (KeyHeader).
+type KeySet interface {
+	// KeyKinds lists every key with its kind. Bindings are checked against it, so a binding that names a key
+	// the set does not have is refused when the bindings are made. The map is not modified.
+	KeyKinds() map[string]KeyKind
+	// DefaultBindings gives the binding of a slot that has none, by slot name. It covers what a slot of that name
+	// has always shown and what no single key holds, such as a score made of two numbers. May be nil.
+	DefaultBindings() map[string]goavpipe.OverlayBinding
+}
+
 // Feed decodes one in-band data format into keys. ANCKeys hands it the ancillary packets of every PES and makes
 // a key record of what changed whenever the feed says so. A feed is used by one ANCKeys, or one ANC.
 type Feed interface {
-	// KeyKinds lists every key the feed can publish, with its kind. Bindings are checked against it, so a binding
-	// that names a key the feed does not have is refused when the stamper is set up. The map is not modified.
-	KeyKinds() map[string]KeyKind
-	// DefaultBindings gives the binding of a slot that has none, by slot name. It covers what a slot of that name
-	// has always shown and what no single key holds, such as a score made of two numbers.
-	DefaultBindings() map[string]goavpipe.OverlayBinding
+	KeySet
 	// Decode takes the ancillary packets of the PES at srcPts, in the source's time base. For every change it
 	// sets or deletes keys in c.Keys and calls c.Emit with the pts the change is at. It returns the number of
 	// messages it decoded, how many of them were damaged, and an error when the packets did not parse; decoding

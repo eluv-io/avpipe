@@ -110,6 +110,97 @@ func venueOverlayParams(url, font string) *goavpipe.XcParams {
 	}
 }
 
+// writeVenueTS makes the test clip: src as a TS with a time code and the messages of venueFeed in its ST 2038
+// stream.
+func writeVenueTS(t *testing.T, src, outDir string) string {
+	tsPath := path.Join(outDir, "venue.ts")
+	_, err := anctest.WriteTS(src, tsPath, func(i int, pts int64) []byte {
+		h, m, s, f := anctest.TimecodeAt(i, 30)
+		pkts := []anc.Packet{{Line: 9, DID: 0x60, SDID: 0x60, UDW: anctest.TimecodeUDW(h, m, s, f, false, 0)}}
+		pkts = append(pkts, anctest.VenuePacket(venueFeed[i]...))
+		return anc.EncodePES(pkts)
+	})
+	require.NoError(t, err)
+	return tsPath
+}
+
+// TestOverlayFromStoredKeys runs the stored path end to end on the same TS: a scan of the file writes the venue
+// feed's keys as a key stream, in the source's 90 kHz; the stream is read back and bound to the layout before
+// the job starts. The output must be byte-identical to a job whose stamper is fed by its own ANC stats.
+func TestOverlayFromStoredKeys(t *testing.T) {
+	src := "./media/bbb_1080p_30fps_10sec.mp4"
+	checkFileExists(t, src)
+	font := overlayTestFont(t)
+	outDir := path.Join(baseOutPath, fn())
+	setupOutDir(t, outDir)
+	tsPath := writeVenueTS(t, src, outDir)
+
+	// Live: the stats feed the stamper, the job reads the log
+	liveDir := path.Join(outDir, "live")
+	setupOutDir(t, liveDir)
+	log := stamp.NewLog(goavpipe.KindOverlay)
+	feed := stamp.NewVenueFeed()
+	bindings, err := stamp.NewBindings(feed, nil, nil)
+	require.NoError(t, err)
+	opener := &ancFeedInputOpener{stamper: stamp.NewANC(log, 1000, feed, bindings), log: log}
+	goavpipe.InitIOHandler(opener, &xc.FileOutputOpener{Dir: liveDir})
+	params := venueOverlayParams(tsPath, font)
+	setFastEncodeParams(params, true)
+	params.Events = log.Source(0)
+	require.NoError(t, avpipe.Xc(params))
+	liveEvents := log.Events(goavpipe.KindOverlay)
+
+	// Stored: scan the file into a key stream
+	var recs []stamp.KeyRecord
+	var end int64
+	keys := stamp.NewANCKeys(90000, stamp.NewVenueFeed(), func(rec stamp.KeyRecord) { recs = append(recs, rec) })
+	stream, err := avpipe.ScanANC(tsPath, 0, func(p *goavpipe.AncPacket) error {
+		if pts, ok := keys.Feed(p); ok {
+			end = pts
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), stream.VideoStartPts, "the clip's video starts at pts 0")
+	buf := &bytes.Buffer{}
+	w, err := stamp.NewKeyLineWriter(buf, keys.Header(stream.VideoStartPts))
+	require.NoError(t, err)
+	for _, rec := range recs {
+		require.NoError(t, w.Write(rec))
+	}
+	require.NoError(t, w.End(end))
+	assert.True(t, recs[0].Full)
+	assert.Equal(t, int64(5*3000), recs[0].Pts, "the teams message at frame 5, in 90 kHz")
+
+	// Read it back and bind it to the layout the live job drew
+	r, err := stamp.NewKeyLineReader(buf)
+	require.NoError(t, err)
+	stored := stamp.NewLog(goavpipe.KindOverlay)
+	bindings, err = stamp.NewBindings(r.Header().WithDefaults(stamp.DefaultVenueMapping().Bindings()), nil, nil)
+	require.NoError(t, err)
+	stamper := stamp.NewStamper(stored, r.Header().Timescale, bindings)
+	for {
+		rec, err := r.Next()
+		if err != nil {
+			break
+		}
+		_, err = stamper.Apply(rec)
+		require.NoError(t, err)
+	}
+	stored.End(goavpipe.KindOverlay)
+	require.Len(t, stored.Events(goavpipe.KindOverlay), len(liveEvents))
+
+	storedDir := path.Join(outDir, "stored")
+	setupOutDir(t, storedDir)
+	goavpipe.InitIOHandler(&ancInputOpener{}, &xc.FileOutputOpener{Dir: storedDir})
+	params = venueOverlayParams(tsPath, font)
+	setFastEncodeParams(params, true)
+	params.Overlay.Timescale = r.Header().Timescale
+	params.Events = stored.Source(0)
+	require.NoError(t, avpipe.Xc(params))
+	assertSameMedia(t, liveDir, storedDir)
+}
+
 // TestOverlayFromANC runs the in-band path end to end on a generated TS: the venue clock messages ride in the ST
 // 2038 stream, the ANC stat feeds a stamper while the job runs, the compositor waits for each frame's seal and
 // draws the events. The output must be byte-identical to a second job given the same events up front.
@@ -120,14 +211,7 @@ func TestOverlayFromANC(t *testing.T) {
 	outDir := path.Join(baseOutPath, fn())
 	setupOutDir(t, outDir)
 
-	tsPath := path.Join(outDir, "venue.ts")
-	_, err := anctest.WriteTS(src, tsPath, func(i int, pts int64) []byte {
-		h, m, s, f := anctest.TimecodeAt(i, 30)
-		pkts := []anc.Packet{{Line: 9, DID: 0x60, SDID: 0x60, UDW: anctest.TimecodeUDW(h, m, s, f, false, 0)}}
-		pkts = append(pkts, anctest.VenuePacket(venueFeed[i]...))
-		return anc.EncodePES(pkts)
-	})
-	require.NoError(t, err)
+	tsPath := writeVenueTS(t, src, outDir)
 
 	// Live: the stats feed the stamper, the job reads the log
 	liveDir := path.Join(outDir, "live")
