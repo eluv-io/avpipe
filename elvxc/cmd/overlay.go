@@ -17,10 +17,60 @@ import (
 	"sync"
 
 	"github.com/eluv-io/avpipe/goavpipe"
+	"github.com/eluv-io/avpipe/goavpipe/stamp"
 )
 
 // overlayTimescale is the unit of event pts in the spec and the stamper: milliseconds.
 const overlayTimescale = 1000
+
+// keysTimescale is the unit of pts in a keys file elvxc writes: the 90 kHz of an MPEG-TS source, so that no pts
+// is rounded.
+const keysTimescale = 90000
+
+// writeKeysFile writes a complete key stream to path as JSON lines, final up to end.
+func writeKeysFile(path string, h stamp.KeyHeader, recs []stamp.KeyRecord, end int64) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	bw := bufio.NewWriter(f)
+	w, err := stamp.NewKeyLineWriter(bw, h)
+	for i := 0; err == nil && i < len(recs); i++ {
+		err = w.Write(recs[i])
+	}
+	if err == nil {
+		err = w.End(end)
+	}
+	if err == nil {
+		err = bw.Flush()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// stampKeys binds every record of the key stream r to a layout through bindings, into eventLog, and ends the log:
+// a keys file is complete, so no job waits for more. It returns the number of records read.
+func stampKeys(r stamp.KeyReader, eventLog *stamp.Log, bindings *stamp.Bindings) (int, error) {
+	s := stamp.NewStamper(eventLog, r.Header().Timescale, bindings)
+	n := 0
+	for {
+		rec, err := r.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return n, err
+		}
+		if _, err := s.Apply(rec); err != nil {
+			return n, err
+		}
+		n++
+	}
+	eventLog.End(goavpipe.KindOverlay)
+	return n, nil
+}
 
 // overlaySpec is the --overlay file: the layout with image and font paths relative to the file, and optional
 // events with times in seconds on the input's own timeline.

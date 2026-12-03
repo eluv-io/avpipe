@@ -63,6 +63,47 @@ func (a *ancFeed) end() {
 	}
 }
 
+// overlayBindings makes the bindings of the spec's layout for keys: each slot by its own binding (from), or
+// else by name, so a spec with just a score and a clock works too. With --overlay-render the renderer is opened
+// on eventLog and a spec that binds no template itself gets the short form of a rendered board. The function
+// returned closes the renderer.
+func overlayBindings(cmd *cobra.Command, flag string, ov *goavpipe.OverlayParams, eventLog *stamp.Log,
+	keys stamp.KeySet) (*stamp.Bindings, func(), error) {
+	layout := ov
+	var client *stamp.RenderClient
+	closeRender := func() {
+		if client != nil {
+			client.Close()
+		}
+	}
+	if renderSpec := cmd.Flag("overlay-render").Value.String(); renderSpec != "" {
+		var err error
+		if client, err = openRenderClient(renderSpec, eventLog); err != nil {
+			return nil, nil, err
+		}
+		if layout, err = stamp.WithBoard(ov); err != nil {
+			closeRender()
+			return nil, nil, fmt.Errorf("--overlay-render: %w", err)
+		}
+	}
+	bindings, err := stamp.NewBindings(keys, layout, nil)
+	if err != nil {
+		closeRender()
+		return nil, nil, fmt.Errorf("%s: %w", flag, err)
+	}
+	if bindings.Rendered() {
+		if client == nil {
+			return nil, nil, fmt.Errorf("%s: the spec binds a slot to a template, which needs --overlay-render", flag)
+		}
+		bindings.Render = func(hash string, state map[string]any) {
+			if err := client.Render(hash, state); err != nil {
+				log.Error("overlay render request failed", "err", err, "hash", hash)
+			}
+		}
+	}
+	return bindings, closeRender, nil
+}
+
 func (io *elvxcInputOpener) Open(fd int64, url string) (goavpipe.InputHandler, error) {
 	log.Debug("AVCMD InputOpener.Open", "fd", fd, "url", url)
 
@@ -454,6 +495,7 @@ func InitTranscode(cmdRoot *cobra.Command) error {
 	cmdTranscode.PersistentFlags().String("overlay-events", "", "File or FIFO of JSON-line patches ({\"data\": {...}, \"hidden\": bool}) applied to the overlay as they arrive, each stamped at the frame being transcoded.")
 	cmdTranscode.PersistentFlags().String("overlay-log", "", "Write every stamped overlay event to this file as JSON lines.")
 	cmdTranscode.PersistentFlags().Bool("overlay-anc", false, "Drive the overlay from the input's ST 2038 venue clock feed, stamped at the frame that carried each message. A slot of the spec shows the feed's key its binding names (from: key, text with {key} placeholders, timer, or a template with keys); without a binding, text slots named home, away, score and period, clock slots named clock (format game) and shot (format shot), and any text or clock slot named like a key are filled.")
+	cmdTranscode.PersistentFlags().String("overlay-keys", "", "Drive the overlay from a key stream file (JSON lines, as anc --keys-out writes): its keys are bound to the spec's slots as with --overlay-anc, at the pts they were recorded with on the input's timeline. --overlay-render applies. Exclusive with --overlay-anc, --overlay-events and events in the spec.")
 	cmdTranscode.PersistentFlags().String("overlay-render", "", "With --overlay-anc: the external renderer of the spec's template bindings, request-fifo,result-fifo (JSON lines {hash, state} out, {hash, png} back). A spec that binds no template gets the board's on its image slot named board (or its first image slot without a default), with the clock slots drawn beside it.")
 	cmdTranscode.PersistentFlags().Int32("vertical", 0, "Vertical video crop type (0 - none, 1 - 32bpf).")
 	cmdTranscode.PersistentFlags().StringP("vertical-data", "", "", "Path to binary file with per-frame crop data (4 bytes per frame, uint32 LE). Each value is the crop window centre as a fraction of the scaled frame width, denominator 10000 (0=left, 5000=centre, 10000=right).")
@@ -991,7 +1033,9 @@ func doTranscode(cmd *cobra.Command, args []string) error {
 	// with --overlay-anc they come from the input's own venue clock feed.
 	var stamper *overlayStamper
 	var feed *ancFeed
+	var keysLog *stamp.Log
 	overlayANC, _ := cmd.Flags().GetBool("overlay-anc")
+	keysPath := cmd.Flag("overlay-keys").Value.String()
 	if specPath := cmd.Flag("overlay").Value.String(); specPath != "" {
 		ov, events, spec, err := loadOverlaySpec(specPath)
 		if err != nil {
@@ -1000,6 +1044,8 @@ func doTranscode(cmd *cobra.Command, args []string) error {
 		params.Overlay = ov
 		if eventsPath := cmd.Flag("overlay-events").Value.String(); overlayANC && eventsPath != "" {
 			return fmt.Errorf("--overlay-anc and --overlay-events are exclusive")
+		} else if keysPath != "" && (overlayANC || eventsPath != "") {
+			return fmt.Errorf("--overlay-keys is exclusive with --overlay-anc and --overlay-events")
 		} else if overlayANC {
 			eventLog := stamp.NewLog(goavpipe.KindOverlay)
 			var lastSeq int64
@@ -1009,38 +1055,43 @@ func doTranscode(cmd *cobra.Command, args []string) error {
 				}
 				lastSeq = e.Seq
 			}
-			// The spec's slots show the venue feed's keys: each by its own binding (from), or else by name, so a
-			// spec with just a score and a clock works too
-			layout := ov
-			var client *stamp.RenderClient
-			if renderSpec := cmd.Flag("overlay-render").Value.String(); renderSpec != "" {
-				if client, err = openRenderClient(renderSpec, eventLog); err != nil {
-					return err
-				}
-				defer client.Close()
-				// the short form of a rendered board, for a spec that binds no template itself
-				if layout, err = stamp.WithBoard(ov); err != nil {
-					return fmt.Errorf("--overlay-render: %w", err)
-				}
-			}
 			venue := stamp.NewVenueFeed()
-			bindings, err := stamp.NewBindings(venue, layout, nil)
+			bindings, closeRender, err := overlayBindings(cmd, "--overlay-anc", ov, eventLog, venue)
 			if err != nil {
-				return fmt.Errorf("--overlay-anc: %w", err)
+				return err
 			}
-			if bindings.Rendered() {
-				if client == nil {
-					return fmt.Errorf("--overlay-anc: the spec binds a slot to a template, which needs --overlay-render")
-				}
-				bindings.Render = func(hash string, state map[string]any) {
-					if err := client.Render(hash, state); err != nil {
-						log.Error("overlay render request failed", "err", err, "hash", hash)
-					}
-				}
-			}
+			defer closeRender()
 			ancStamper := stamp.NewANC(eventLog, overlayTimescale, venue, bindings)
 			ancStamper.SetSeq(lastSeq)
 			feed = &ancFeed{stamper: ancStamper, venue: venue, log: eventLog}
+		} else if keysPath != "" {
+			if len(events) > 0 {
+				return fmt.Errorf("--overlay-keys: the spec has events of its own")
+			}
+			f, err := os.Open(keysPath)
+			if err != nil {
+				return fmt.Errorf("--overlay-keys: %w", err)
+			}
+			defer f.Close()
+			r, err := stamp.NewKeyLineReader(f)
+			if err != nil {
+				return fmt.Errorf("--overlay-keys: %w", err)
+			}
+			// The events are in the stream's timescale, on the input's own timeline. A slot without a binding of
+			// its own shows what the venue feed's slot of that name does, as with --overlay-anc.
+			ov.Timescale = r.Header().Timescale
+			keysLog = stamp.NewLog(goavpipe.KindOverlay)
+			bindings, closeRender, err := overlayBindings(cmd, "--overlay-keys", ov, keysLog,
+				r.Header().WithDefaults(stamp.DefaultVenueMapping().Bindings()))
+			if err != nil {
+				return err
+			}
+			defer closeRender()
+			records, err := stampKeys(r, keysLog, bindings)
+			if err != nil {
+				return fmt.Errorf("--overlay-keys: %w", err)
+			}
+			log.Info("AVCMD overlay-keys", "records", records, "events", len(keysLog.Events(goavpipe.KindOverlay)))
 		} else if eventsPath != "" {
 			src, err := openOverlayEvents(eventsPath)
 			if err != nil {
@@ -1069,13 +1120,16 @@ func doTranscode(cmd *cobra.Command, args []string) error {
 
 	for i := 0; i < int(nThreads); i++ {
 		jobParams := params
-		if stamper != nil || feed != nil {
+		if stamper != nil || feed != nil || keysLog != nil {
 			// Each job owns its source handle: avpipe closes it when the job ends
 			p := *params
-			if stamper != nil {
+			switch {
+			case stamper != nil:
 				p.Events = stamper.handle()
-			} else {
+			case feed != nil:
 				p.Events = feed.log.Source(0)
+			default:
+				p.Events = keysLog.Source(0)
 			}
 			jobParams = &p
 		}

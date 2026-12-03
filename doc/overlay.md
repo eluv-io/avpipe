@@ -92,8 +92,25 @@ short form of a rendered board: it binds the layout's board slot to a template o
 `stamp.RenderClient` talks to an external renderer over two FIFOs.
 
 Another wire format is another `Feed`: it declares its keys and publishes them from `Decode`. Whether a clock
-runs is the feed's to say, since it depends on how the format behaves; the stamper applies the tolerance to every
-timer.
+runs is the feed's to say, since it depends on how the format behaves; the tolerance is applied to every timer
+when its key is recorded.
+
+### Key streams
+
+`ANC` is two steps in one, and each is a type of its own:
+
+- `ANCKeys` turns the packets into a **key stream**: timed key/value records (`KeyRecord`), with nothing in them
+  about a layout. The first record is full; a later one holds the keys that changed. A running clock is
+  recorded when it starts, stops or drifts past `ToleranceMs`, not with every sample.
+- `Stamper` binds a key stream to a layout: it takes the records in order and appends an event whenever what the
+  bindings show has changed.
+
+A key stream can be stored and bound later, to the same layout or to another. `KeyLineWriter` and
+`KeyLineReader` are its JSON lines form: a header (`KeyHeader`: timescale, where the video starts, the keys and
+their kinds), one record per line, and an end line. `ANC.SetKeyWriter` stores the records an `ANC` makes while it
+stamps. `NewBindings` takes a stored stream's header in place of the feed, and
+`KeyHeader.WithDefaults(feedDefaults)` gives slots without a binding what the feed's slot of that name shows.
+The same records and bindings give the same events wherever they are bound.
 
 ## elvxc
 
@@ -102,10 +119,12 @@ timer.
 | `transcode --overlay spec.json` | Layout, images and fonts from a spec file, with optional events (`t` seconds or `pts`) served by a static source. An image is a PNG path relative to the spec, or the PNG itself in base64 as a layout in the fabric's recording config carries it; a font is a path, relative to the spec or absolute, or a fontconfig pattern such as `Arial:bold` |
 | `--overlay-events fifo` | JSON-line patches merged into the state and stamped on the next frame by an in-process stamper; a `{"png": base64}` value becomes an asset by hash |
 | `--overlay-anc` | The overlay driven by the input's ST 2038 venue clock feed: each slot of the spec by its `from`, or by name (`home`, `away`, `score`, `period`, `clock`, `shot`, or any key) |
-| `--overlay-render req.fifo,res.fifo` | With `--overlay-anc`: the external renderer of the spec's template bindings, `{"hash","state"}` lines out, `{"hash","png"}` back; a spec that binds no template gets the board's on its board slot |
+| `--overlay-keys keys.jsonl` | The overlay driven by a key stream file: its keys bound to the spec's slots as with `--overlay-anc`, at the pts they were recorded with on the input's timeline |
+| `--overlay-render req.fifo,res.fifo` | With `--overlay-anc` or `--overlay-keys`: the external renderer of the spec's template bindings, `{"hash","state"}` lines out, `{"hash","png"}` back; a spec that binds no template gets the board's on its board slot |
 | `--overlay-log file` | With `--overlay-events`: every stamped event as a JSON line |
 | `--anc-stream-id pid` | The ST 2038 stream's PID when the PMT does not mark it (also on `anc`) |
 | `anc -f stream.ts --clock [--events-out f.json]` | Dump the ancillary data and the decoded clock feed; write the events it makes |
+| `anc -f stream.ts --keys-out keys.jsonl` | Write the venue clock feed's keys as a key stream, pts in 90 kHz on the input's timeline |
 
 ## Tests to copy
 

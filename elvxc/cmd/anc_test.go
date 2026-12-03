@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/eluv-io/avpipe/broadcastproto/anc"
 	"github.com/eluv-io/avpipe/broadcastproto/anctest"
 	"github.com/eluv-io/avpipe/goavpipe"
+	"github.com/eluv-io/avpipe/goavpipe/stamp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -66,6 +68,29 @@ func TestRunAnc(t *testing.T) {
 	assert.Equal(t, goavpipe.ClockState{Ms: 712000, Running: false}, *events[0].Slots["clock"].Clock)
 	assert.True(t, events[0].Slots["score"].Hide, "no teams and no score yet")
 	assert.True(t, events[0].Slots["home"].Hide, "no teams yet")
+
+	// --keys-out: the message as a record of a key stream, in the source's 90 kHz, final up to the last packet
+	keysPath := filepath.Join(t.TempDir(), "keys.jsonl")
+	out.Reset()
+	require.NoError(t, runAnc(&out, ts, ancOpts{max: 3, quiet: true, keysOut: keysPath}))
+	assert.Contains(t, out.String(), "key records: 1 written to")
+	kf, err := os.Open(keysPath)
+	require.NoError(t, err)
+	defer kf.Close()
+	kr, err := stamp.NewKeyLineReader(kf)
+	require.NoError(t, err)
+	assert.Equal(t, int64(90000), kr.Header().Timescale)
+	assert.Equal(t, int64(0), kr.Header().VideoStartPts, "the clip's video starts at pts 0")
+	assert.Equal(t, stamp.KeyTimer, kr.Header().Kinds["clock"])
+	rec, err := kr.Next()
+	require.NoError(t, err)
+	assert.Equal(t, stamp.KeyRecord{Pts: 3000, Full: true, Set: stamp.Keys{
+		"clock": stamp.Timer{ClockState: goavpipe.ClockState{Ms: 712000}, Pts: 3000}}}, rec, "no teams and no score yet")
+	_, err = kr.Next()
+	assert.Equal(t, io.EOF, err)
+	end, ended := kr.End()
+	assert.True(t, ended)
+	assert.Equal(t, int64(6000), end)
 
 	out.Reset()
 	require.NoError(t, runAnc(&out, ts, ancOpts{max: 2, raw: true}))

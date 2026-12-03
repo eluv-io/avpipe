@@ -35,6 +35,7 @@ func Anc(cmdRoot *cobra.Command) error {
 	cmdAnc.PersistentFlags().Bool("raw", false, "(optional) print the user data words of every packet in hex")
 	cmdAnc.PersistentFlags().Bool("clock", false, "(optional) reassemble the venue clock feed (DID 0x50/0x01) and print its messages and the clock state they change")
 	cmdAnc.PersistentFlags().String("events-out", "", "(optional) with --clock: write the overlay events the venue clock feed makes (text slots home, away, score, period; clock slots clock and shot; pts in ms) to this JSON file, for a transcode --overlay spec")
+	cmdAnc.PersistentFlags().String("keys-out", "", "(optional) write the venue clock feed's keys as a key stream (JSON lines: a header, then timed key/value records, pts in 90 kHz on the input's timeline) to this file, for transcode --overlay-keys")
 	cmdAnc.PersistentFlags().Bool("quiet", false, "(optional) print the summary only (with --clock: the clock messages and the summary)")
 	return nil
 }
@@ -64,6 +65,9 @@ func doAnc(cmd *cobra.Command, args []string) error {
 	if opts.eventsOut, err = cmd.Flags().GetString("events-out"); err != nil {
 		return err
 	}
+	if opts.keysOut, err = cmd.Flags().GetString("keys-out"); err != nil {
+		return err
+	}
 	if opts.quiet, err = cmd.Flags().GetBool("quiet"); err != nil {
 		return err
 	}
@@ -79,6 +83,7 @@ type ancOpts struct {
 	raw         bool
 	clock       bool
 	eventsOut   string
+	keysOut     string
 	quiet       bool
 }
 
@@ -98,7 +103,16 @@ func runAnc(w io.Writer, url string, opts ancOpts) error {
 		nClockMsgs, nClockBadCRC   int
 		eventLog                   *stamp.Log
 		stamper                    *stamp.ANC
+		ancKeys                    *stamp.ANCKeys
+		keyRecs                    []stamp.KeyRecord
+		keysEnd                    int64
+		tbNum, tbDen               int64 = 1, 90000
 	)
+	if opts.keysOut != "" {
+		ancKeys = stamp.NewANCKeys(keysTimescale, stamp.NewVenueFeed(), func(rec stamp.KeyRecord) {
+			keyRecs = append(keyRecs, rec)
+		})
+	}
 	if opts.eventsOut != "" {
 		// the six slots a venue board has always had: home, away, score, period, clock and shot
 		feed := stamp.NewVenueFeed()
@@ -112,6 +126,14 @@ func runAnc(w io.Writer, url string, opts ancOpts) error {
 	stream, err := avpipe.ScanANC(url, opts.ancStreamID, func(p *goavpipe.AncPacket) error {
 		if stamper != nil {
 			stamper.Feed(p)
+		}
+		if ancKeys != nil {
+			if pts, ok := ancKeys.Feed(p); ok {
+				keysEnd = pts
+			}
+			if p.TimeBaseNum > 0 && p.TimeBaseDen > 0 {
+				tbNum, tbDen = int64(p.TimeBaseNum), int64(p.TimeBaseDen)
+			}
 		}
 		nPES++
 		if firstPts < 0 {
@@ -209,6 +231,18 @@ func runAnc(w io.Writer, url string, opts ancOpts) error {
 		}
 		fmt.Fprintf(w, "overlay events: %d written to %s (venue clock messages %d, events %d, bad crc %d)\n",
 			len(events), opts.eventsOut, stamper.Stats.Messages, stamper.Stats.Events, stamper.Stats.BadCRC)
+	}
+	if ancKeys != nil {
+		// The header is written last: the scan says where the video starts only once it has ended
+		var videoStart int64
+		if stream.VideoStartPts >= 0 {
+			videoStart = stream.VideoStartPts * tbNum * keysTimescale / tbDen
+		}
+		if err := writeKeysFile(opts.keysOut, ancKeys.Header(videoStart), keyRecs, keysEnd); err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "key records: %d written to %s (venue clock messages %d, bad crc %d, video start pts %d)\n",
+			len(keyRecs), opts.keysOut, ancKeys.Stats.Messages, ancKeys.Stats.BadCRC, videoStart)
 	}
 	keys := make([]key, 0, len(byKind))
 	for k := range byKind {

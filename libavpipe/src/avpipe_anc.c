@@ -54,6 +54,14 @@ anc_scan_open(const char *url, int anc_stream_id, anc_scan_t **out)
     s->stream_id = st->id;
     strncpy(s->codec_name, avcodec_get_name(st->codecpar->codec_id), sizeof(s->codec_name) - 1);
     av_fourcc_make_string(s->codec_tag, st->codecpar->codec_tag);
+    s->video_start_pts = -1;
+    for (unsigned i = 0; i < s->fc->nb_streams; i++) {
+        AVStream *v = s->fc->streams[i];
+        if (v->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && v->start_time != AV_NOPTS_VALUE) {
+            s->video_start_pts = av_rescale_q(v->start_time, v->time_base, st->time_base);
+            break;
+        }
+    }
     *out = s;
     return 0;
 }

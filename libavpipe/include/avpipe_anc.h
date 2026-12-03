@@ -17,6 +17,8 @@ typedef struct anc_scan_t {
     int             stream_id;      /* TS PID */
     char            codec_name[32]; /* "smpte_2038", or what the demuxer made of a stream picked by id ("bin_data") */
     char            codec_tag[AV_FOURCC_MAX_STRING_SIZE];
+    int64_t         video_start_pts; /* start of the first video stream, in the ancillary stream's time base; -1 when
+                                        the input has no video stream or does not say */
 } anc_scan_t;
 
 /* Opens url and finds its ancillary data stream. Returns 0 and the scan, -1 when the input cannot be opened or

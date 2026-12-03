@@ -18,6 +18,9 @@ type AncStream struct {
 	StreamID    int    // TS PID
 	CodecName   string // "smpte_2038", or what the demuxer made of a stream picked by id ("bin_data")
 	CodecTag    string // the registration descriptor's format identifier, "VANC" for ST 2038
+	// VideoStartPts is the start of the input's first video stream, in the time base of the packets the scan
+	// gives; -1 when the input has no video stream or does not say where it starts.
+	VideoStartPts int64
 }
 
 var ErrNoAncStream = errors.New("avpipe: no SMPTE ST 2038 data stream")
@@ -46,6 +49,8 @@ func ScanANC(url string, ancStreamID int, fn func(*goavpipe.AncPacket) error) (A
 		StreamID:    int(scan.stream_id),
 		CodecName:   C.GoString(&scan.codec_name[0]),
 		CodecTag:    C.GoString(&scan.codec_tag[0]),
+
+		VideoStartPts: int64(scan.video_start_pts),
 	}
 	var pkt C.anc_packet_t
 	for {
