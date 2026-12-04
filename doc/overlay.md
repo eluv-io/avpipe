@@ -112,13 +112,17 @@ stamps. `NewBindings` takes a stored stream's header in place of the feed, and
 `KeyHeader.WithDefaults(feedDefaults)` gives slots without a binding what the feed's slot of that name shows.
 The same records and bindings give the same events wherever they are bound.
 
-A stream can be **cut** where a reader may start, such as the start of a part. `ANC.Full(pts)` (or
-`Stamper.Full` for a stamper of its own) makes a full record there, every key as of that pts with a running
-clock carried to it (`Keys.FullRecord`, `Timer.At`), stores it in the stream and stamps it. A reader that starts
-at a full record makes the events the recorder made from there on; what comes before it is not needed. A full
-record always makes an event, also when nothing shown has changed, so that every reader shows a running clock
-from the same reading. A clock is carried in whole milliseconds: read through a cut it can be a millisecond off
-the same game stored without the cut.
+A stream can be **cut** where a reader may start, such as the start of a part. `ANC.Full(pts)` (`ANCKeys.Full`
+for keys without a stamper, `Stamper.Full` for a stamper of its own) makes a full record there, every key as of
+that pts with a running clock carried to it (`Keys.FullRecord`, `Timer.At`), stores it in the stream and stamps
+it. A reader that starts at a full record makes the events the recorder made from there on; what comes before
+it is not needed. A full record always makes an event, also when nothing shown has changed, so that every
+reader shows a running clock from the same reading. A cut is a record of the stream: its pts is at or after the
+last record's, and above the log's seal.
+
+A clock is carried in whole milliseconds, rounded down. Every cut carries a running clock from the last record
+of it, not from the cut before, so a clock read through cuts is at most a millisecond off the same game stored
+without them, however many there are.
 
 ## elvxc
 

@@ -2,11 +2,13 @@ package stamp
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"testing"
 
+	"github.com/eluv-io/avpipe/broadcastproto/anc"
 	"github.com/eluv-io/avpipe/goavpipe"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -310,9 +312,15 @@ func TestStamperOrder(t *testing.T) {
 	made, err = s.Apply(KeyRecord{Pts: 200, Set: Keys{"time_of_day": "10:01"}})
 	require.NoError(t, err)
 	assert.False(t, made, "a key no slot shows")
-	_, err = s.Apply(KeyRecord{Pts: 99, Set: Keys{"home": "X"}})
-	assert.ErrorContains(t, err, "pts 99 after an event at 100")
+	// the order is that of the records: the one at 200 made no event and still counts
+	for _, pts := range []int64{99, 150, 199} {
+		_, err = s.Apply(KeyRecord{Pts: pts, Set: Keys{"home": "X"}})
+		assert.ErrorContains(t, err, fmt.Sprintf("pts %d after one at 200", pts))
+		_, err = s.Full(pts)
+		assert.ErrorContains(t, err, fmt.Sprintf("pts %d after one at 200", pts))
+	}
 	assert.Equal(t, "HOM", s.Keys()["home"], "a refused record changes nothing")
+	assert.Equal(t, 1, s.Events())
 	made, err = s.Apply(KeyRecord{Pts: 300, Full: true, Set: Keys{"away": "VIS"}})
 	require.NoError(t, err)
 	assert.True(t, made)
@@ -418,11 +426,38 @@ func TestStamperFull(t *testing.T) {
 	assert.Equal(t, rec.Set, s.Keys())
 
 	_, err = s.Full(2599)
-	assert.ErrorContains(t, err, "pts 2599 after an event at 2600")
+	assert.ErrorContains(t, err, "pts 2599 after one at 2600")
 	assert.Equal(t, 3, s.Events(), "a refused cut changes nothing")
 	_, err = s.Full(2600)
 	require.NoError(t, err, "at the last event's pts")
 	assert.Equal(t, 4, s.Events())
+}
+
+// Every cut of a stamper carries a running clock from the clock's own record, so the cuts do not add up.
+func TestStamperFullManyCuts(t *testing.T) {
+	b, err := NewBindings(NewVenueFeed(), nil, nil)
+	require.NoError(t, err)
+	s := NewStamper(NewLog(), 90000, b)
+	clock := Timer{ClockState: goavpipe.ClockState{Ms: 600000, Running: true}, Pts: 90}
+	_, err = s.Apply(KeyRecord{Pts: 90, Full: true, Set: Keys{"clock": clock}})
+	require.NoError(t, err)
+	at := int64(90)
+	for i := 1; i <= 20; i++ {
+		at += 90000 + 89 // each cut alone rounds 89/90 ms away
+		rec, err := s.Full(at)
+		require.NoError(t, err)
+		want := clock.At(at, 90000)
+		assert.Equal(t, int64(600000-1000*i-89*i/90), want.Ms)
+		assert.Equal(t, Keys{"clock": want}, rec.Set, "cut %d", i)
+		assert.Equal(t, rec.Set, s.Keys(), "cut %d: the stamper shows what a reader starting here shows", i)
+		assert.Equal(t, want.ClockState, *s.Last().Slots["clock"].Clock, "cut %d", i)
+	}
+	// a record of the clock is where the next cut carries it from
+	_, err = s.Apply(KeyRecord{Pts: at + 90, Set: Keys{"clock": Timer{ClockState: goavpipe.ClockState{Ms: 5000, Running: true}}}})
+	require.NoError(t, err)
+	rec, err := s.Full(at + 90 + 90000 + 89)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4000), rec.Set["clock"].(Timer).Ms)
 }
 
 // keysCutGame feeds venueGame at 90 kHz with the stream cut at the given pts, and returns the stamper's events,
@@ -472,7 +507,7 @@ func keysBound(t *testing.T, stream []byte) []goavpipe.Timed {
 
 // A stream cut with full records can be read from any of them: the reader makes the events the recorder's own
 // stamper made from there on, and a reader of the whole stream makes all of them. Against the same game stored
-// without cuts, a cut adds one event, and a running clock read through it is at most a millisecond off.
+// without cuts, a cut adds one event, and a running clock read through cuts is at most a millisecond off.
 func TestFullRecordStartsAReader(t *testing.T) {
 	const start = 1800000000
 	// The game clock starts about 7 frames in and runs for 5 s. One cut before it runs, two while it does,
@@ -523,26 +558,11 @@ func TestFullRecordStartsAReader(t *testing.T) {
 		require.NoError(t, err)
 		folded, err := KeysAt(r, cut)
 		require.NoError(t, err)
-		if n == 0 {
-			assert.Equal(t, folded.FullRecord(cut, 90000), fulls[n], "cut %d", n)
-		} else {
-			// after an earlier cut a running clock has been read through a full record once already
-			for name, v := range folded.FullRecord(cut, 90000).Set {
-				got := fulls[n].Set[name]
-				if ft, ok := v.(Timer); ok {
-					gt := got.(Timer)
-					assert.InDelta(t, ft.Ms, gt.Ms, 1, "cut %d: %s", n, name)
-					gt.Ms = ft.Ms
-					got = gt
-				}
-				assert.Equal(t, v, got, "cut %d: %s", n, name)
-			}
-			assert.Len(t, fulls[n].Set, len(folded), "cut %d", n)
-		}
+		assert.Equal(t, folded.FullRecord(cut, 90000), fulls[n], "cut %d: whatever cuts came before it", n)
 	}
 
 	// 4. Against the game without cuts: the same events at the same pts, apart from the cuts' own, with a clock
-	// that is at most a millisecond off
+	// that is at most a millisecond off, after two cuts as after one
 	isCut := map[int64]bool{}
 	for _, cut := range cuts {
 		isCut[cut] = true
@@ -575,4 +595,233 @@ func TestFullRecordStartsAReader(t *testing.T) {
 		}
 	}
 	t.Logf("events %d, with %d cuts; clock values a millisecond off the uncut game: %d", len(plain), len(cuts), clockOff)
+}
+
+// A timer is carried forward only, in any timescale and over any span.
+func TestTimerAt(t *testing.T) {
+	down := Timer{ClockState: goavpipe.ClockState{Ms: 60000, Running: true}, Pts: 9000}
+	up := Timer{ClockState: goavpipe.ClockState{Ms: 60000, Running: true, Up: true}, Pts: 9000}
+
+	// timescale 0 is the overlay's default
+	assert.Equal(t, down.At(9000+goavpipe.OverlayDefaultTimescale, goavpipe.OverlayDefaultTimescale),
+		down.At(9000+goavpipe.OverlayDefaultTimescale, 0))
+	assert.Equal(t, int64(59000), down.At(9000+goavpipe.OverlayDefaultTimescale, 0).Ms)
+
+	// a pts before the timer's own: the reading as it is, at that pts
+	assert.Equal(t, Timer{ClockState: down.ClockState, Pts: 0}, down.At(0, 90000))
+	assert.Equal(t, Timer{ClockState: up.ClockState, Pts: 0}, up.At(0, 90000))
+	assert.Equal(t, Timer{ClockState: up.ClockState, Pts: 9000}, up.At(9000, 90000))
+
+	// whole milliseconds, rounded down
+	assert.Equal(t, int64(60000-1000), down.At(9000+90000+89, 90000).Ms)
+	assert.Equal(t, int64(60000+1001), up.At(9000+90000+90, 90000).Ms)
+
+	// 100 years in nanoseconds: the span times 1000 does not fit an int64
+	const ns, years = int64(1e9), int64(100 * 365 * 24 * 3600)
+	long := Timer{ClockState: goavpipe.ClockState{Running: true, Up: true}}.At(years*ns+1999999, ns)
+	assert.Equal(t, years*1000+1, long.Ms)
+}
+
+// A record whose event the log refuses is not applied.
+func TestStamperLogRefuses(t *testing.T) {
+	b, err := NewBindings(NewVenueFeed(), nil, nil)
+	require.NoError(t, err)
+	log := NewLog()
+	require.NoError(t, log.Append(goavpipe.OverlayEvent{
+		TimedEvent: goavpipe.TimedEvent{Seq: 1, Pts: 100, Kind: goavpipe.KindOverlay}}))
+	s := NewStamper(log, 1000, b)
+
+	// the stamper's first event is seq 1 as well: the log already has it at this pts
+	made, err := s.Apply(KeyRecord{Pts: 100, Full: true, Set: Keys{"home": "HOM"}})
+	assert.ErrorContains(t, err, "already logged")
+	assert.False(t, made)
+	assert.Empty(t, s.Keys(), "a refused record changes nothing")
+	assert.Nil(t, s.Last())
+	_, err = s.Full(100)
+	assert.ErrorContains(t, err, "already logged")
+	assert.Zero(t, s.Events())
+
+	// once the stamper counts on from the log's events, a record below the refused one's pts is still in order
+	s.SetSeq(1)
+	made, err = s.Apply(KeyRecord{Pts: 90, Full: true, Set: Keys{"home": "HOM"}})
+	require.NoError(t, err)
+	assert.True(t, made)
+	assert.Equal(t, Keys{"home": "HOM"}, s.Keys())
+}
+
+// scriptFeed is a feed that does what step says with each packet and records the keys at the packet's pts.
+type scriptFeed struct {
+	step func(k Keys, pts int64)
+}
+
+func (f *scriptFeed) KeyKinds() map[string]KeyKind {
+	return map[string]KeyKind{"clock": KeyTimer, "note": KeyString}
+}
+
+func (f *scriptFeed) DefaultBindings() map[string]goavpipe.OverlayBinding { return nil }
+
+func (f *scriptFeed) Decode(_ []anc.Packet, srcPts int64, c *FeedContext) (int, int, error) {
+	pts := c.Pts(srcPts)
+	if f.step != nil {
+		f.step(c.Keys, pts)
+	}
+	c.Emit(pts)
+	return 0, 0, nil
+}
+
+// keyRecords is a key writer that keeps the records, or refuses them.
+type keyRecords struct {
+	recs []KeyRecord
+	fail bool
+}
+
+func (w *keyRecords) Write(rec KeyRecord) error {
+	if w.fail {
+		return errors.New("no room")
+	}
+	w.recs = append(w.recs, rec)
+	return nil
+}
+
+func (w *keyRecords) End(int64) error { return nil }
+
+// A cut is a record of the stream like any other: it is counted and it is in order with the feed's records.
+// Each cut rounds a running clock down by up to a millisecond, from the clock's own record: the cuts of a long
+// run do not add up, and make no record of the clock.
+func TestANCKeysFull(t *testing.T) {
+	const tolerance = 3
+	clock := goavpipe.ClockState{Ms: 600000, Running: true}
+	feed := &scriptFeed{}
+	var recs []KeyRecord
+	keys := NewANCKeys(90000, feed, func(rec KeyRecord) { recs = append(recs, rec) })
+	keys.ToleranceMs = tolerance
+	packet := func(pts int64) {
+		keys.Feed(&goavpipe.AncPacket{Pts: pts, TimeBaseNum: 1, TimeBaseDen: 90000, Payload: ancFrame()})
+	}
+
+	// before the first packet: a full record without keys, and the feed's first record is then a change
+	rec, err := keys.Full(0)
+	require.NoError(t, err)
+	assert.Equal(t, KeyRecord{Pts: 0, Full: true, Set: Keys{}}, rec)
+	feed.step = func(k Keys, pts int64) { k.setTimer("clock", clock, pts) }
+	packet(90)
+	require.Len(t, recs, 2)
+	assert.Equal(t, []KeyRecord{rec, {Pts: 90, Set: Keys{"clock": Timer{ClockState: clock, Pts: 90}}}}, recs)
+
+	// a cut below the last record's pts is refused and makes nothing
+	_, err = keys.Full(89)
+	assert.ErrorContains(t, err, "full record at pts 89 after a record at 90")
+	require.Len(t, recs, 2)
+	assert.Equal(t, 2, keys.Stats.Records)
+
+	// The clock runs on by itself: the feed publishes the same state with every packet. 20 cuts, each 89/90 ms
+	// past a whole millisecond since the one before, so each rounds nearly a millisecond away; a packet follows
+	// each. A reader applies every record.
+	reader := Keys{}
+	for _, r := range recs {
+		r.ApplyTo(reader)
+	}
+	worst := int64(0)
+	at := int64(90)
+	for i := 0; i < 20; i++ {
+		at += 90000 + 89
+		rec, err := keys.Full(at)
+		require.NoError(t, err)
+		require.True(t, rec.Full)
+		exact := Timer{ClockState: clock, Pts: 90}.At(at, 90000)
+		assert.Equal(t, Keys{"clock": exact}, rec.Set, "cut %d: the clock carried from its record", i)
+		packet(at + 1)
+		require.Equal(t, rec, recs[len(recs)-1], "cut %d: the packet after it makes no record", i)
+		rec.ApplyTo(reader)
+		// what the reader shows a little later against the clock carried from its record in one step
+		later := at + 45000 + 44
+		off := reader["clock"].(Timer).At(later, 90000).Ms - Timer{ClockState: clock, Pts: 90}.At(later, 90000).Ms
+		assert.Contains(t, []int64{0, 1}, off, "cut %d", i)
+		if off > worst {
+			worst = off
+		}
+	}
+	assert.Equal(t, int64(1), worst, "a cut can cost a millisecond")
+	require.Len(t, recs, 22)
+	assert.Equal(t, len(recs), keys.Stats.Records, "every record is counted, the full ones too")
+	assert.Zero(t, keys.Stats.Errors)
+
+	// the feed's samples are still compared with the clock's record: one past the tolerance makes a record
+	feed.step = func(k Keys, pts int64) {
+		c := Timer{ClockState: clock, Pts: 90}.At(pts, 90000).ClockState
+		c.Ms -= tolerance + 1
+		k.setTimer("clock", c, pts)
+	}
+	packet(at + 9000)
+	require.Len(t, recs, 23)
+	assert.False(t, recs[22].Full)
+	assert.Contains(t, recs[22].Set, "clock")
+}
+
+// An ANC's cut goes through its keys, its writer and its stamper, and its stats say so at once.
+func TestANCFull(t *testing.T) {
+	log := NewLog()
+	a, _ := venueStamper(t, log, nil, nil)
+	w := &keyRecords{}
+	a.SetKeyWriter(w)
+
+	// before the first packet
+	rec, err := a.Full(10)
+	require.NoError(t, err)
+	assert.Equal(t, KeyRecord{Pts: 10, Full: true, Set: Keys{}}, rec)
+	assert.Equal(t, ANCStats{Records: 1, Events: 1}, a.Stats)
+
+	seq := 0
+	next := func(id string, fields ...string) []byte { seq++; return venueMessage(seq, id, fields...) }
+	frame := func(pts int64, payload []byte) {
+		a.Feed(&goavpipe.AncPacket{Pts: pts, TimeBaseNum: 1, TimeBaseDen: 1000, Payload: payload})
+	}
+	frame(100, ancFrame(next("17", "Home", "Visitor", "HOM", "VIS")...))
+	frame(200, ancFrame(next("30", "12:00", "", "", "0", "0", "0")...))
+	require.Len(t, w.recs, 3)
+	assert.False(t, w.recs[1].Full, "the stream started with the cut's full record")
+	records, events := a.Stats.Records, a.Stats.Events
+	require.Equal(t, 3, records)
+
+	// the log is sealed at the last packet: a cut at or below it is refused, and nothing is made
+	for _, pts := range []int64{150, 200} {
+		_, err = a.Full(pts)
+		assert.ErrorContains(t, err, fmt.Sprintf("full record at pts %d in a log sealed at 200", pts))
+	}
+	require.Len(t, w.recs, 3)
+	assert.Equal(t, records, a.Stats.Records)
+	assert.Equal(t, events, a.Stats.Events)
+	assert.Zero(t, a.Stats.Errors)
+
+	// a cut: the running clock as of it, the same in the record, the stored stream, the event and the keys
+	rec, err = a.Full(1200)
+	require.NoError(t, err)
+	cut := Timer{ClockState: goavpipe.ClockState{Ms: 719000, Running: true}, Pts: 1200}
+	assert.Equal(t, cut, rec.Set["clock"])
+	require.Len(t, w.recs, 4)
+	assert.Equal(t, rec, w.recs[3])
+	assert.Equal(t, cut.ClockState, *a.Last().Slots["clock"].Clock)
+	assert.Equal(t, int64(1200), a.Last().Pts)
+	assert.Equal(t, records+1, a.Stats.Records)
+	assert.Equal(t, events+1, a.Stats.Events)
+
+	// a record the writer refuses is counted at once, and still stamped
+	w.fail = true
+	_, err = a.Full(1300)
+	require.NoError(t, err)
+	assert.Equal(t, 1, a.Stats.Errors)
+	assert.Equal(t, events+2, a.Stats.Events)
+	assert.Equal(t, int64(1300), a.Last().Pts)
+	w.fail = false
+
+	// a record the log refuses comes back with the error: stored, counted, not stamped
+	require.NoError(t, log.Append(goavpipe.OverlayEvent{
+		TimedEvent: goavpipe.TimedEvent{Seq: a.Last().Seq + 1, Pts: 1400, Kind: goavpipe.KindOverlay}}))
+	rec, err = a.Full(1400)
+	assert.ErrorContains(t, err, "already logged")
+	assert.True(t, rec.Full)
+	assert.Equal(t, rec, w.recs[len(w.recs)-1])
+	assert.Equal(t, 2, a.Stats.Errors)
+	assert.Equal(t, events+2, a.Stats.Events)
+	assert.Equal(t, int64(1300), a.Last().Pts)
 }
