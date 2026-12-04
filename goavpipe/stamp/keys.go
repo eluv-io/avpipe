@@ -18,9 +18,18 @@ type Timer struct {
 
 // At returns the timer as of pts: a running clock is carried forward from the timer's own Pts by the time between
 // the two, in whole milliseconds rounded down, and a countdown stops at 0; a stopped clock keeps its reading. The
-// result's Pts is pts. timescale is the unit of both pts; pts is at or after the timer's own.
+// result's Pts is pts. timescale is the unit of both pts (0 = the overlay's default). A clock is never carried
+// backwards: a pts before the timer's own gives the timer's reading at pts.
 func (t Timer) At(pts, timescale int64) Timer {
-	return Timer{ClockState: carryClock(t.ClockState, (pts-t.Pts)*1000/timescale), Pts: pts}
+	if timescale <= 0 {
+		timescale = goavpipe.OverlayDefaultTimescale
+	}
+	var ms int64
+	if d := pts - t.Pts; d > 0 {
+		// whole seconds and the rest apart: d*1000 overflows on a long span in a fine timescale
+		ms = d/timescale*1000 + d%timescale*1000/timescale
+	}
+	return Timer{ClockState: carryClock(t.ClockState, ms), Pts: pts}
 }
 
 // setTimer publishes a clock. An unchanged state keeps its Pts: a running clock is carried from the sample that

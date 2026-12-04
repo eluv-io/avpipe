@@ -90,8 +90,10 @@ func (r KeyRecord) ApplyTo(k Keys) {
 //
 // It is the record a stream is cut with: a reader that starts at it has the keys a reader of the stream from
 // its start has there, so what comes before it is not needed. A timer is carried in whole milliseconds, so a
-// clock read through the full record can be up to a millisecond off the one carried from its earlier record;
-// a stream's readers agree with each other when all of them apply the full record, which is why it is written
+// clock read through the full record can be up to a millisecond off the one carried from its earlier record.
+// To keep it at that, the keys a stream is cut from hold a timer as of its own record, not as of an earlier
+// full record: the rounding of one cut then is not in the next (Stamper.Full and ANCKeys.Full do so). A
+// stream's readers agree with each other when all of them apply the full record, which is why it is written
 // into the stream and not made by each reader for itself.
 func (k Keys) FullRecord(pts, timescale int64) KeyRecord {
 	if timescale <= 0 {

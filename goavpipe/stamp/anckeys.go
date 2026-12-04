@@ -1,6 +1,7 @@
 package stamp
 
 import (
+	"fmt"
 	"sort"
 	"sync"
 
@@ -21,6 +22,8 @@ import (
 //     what the last record of it predicts for that pts is left out: a clock is recorded when it starts, stops or
 //     drifts, not with every sample of it.
 //
+// Full cuts the stream with a full record anywhere a reader may start.
+//
 // Feed is called from one goroutine, the stat's; the other methods may be called from any.
 type ANCKeys struct {
 	// ToleranceMs is how far a running timer's sample may be from what its last record predicts without making
@@ -32,9 +35,10 @@ type ANCKeys struct {
 	out       func(rec KeyRecord)
 
 	mu      sync.Mutex
-	keys    Keys // as the feed last published them
-	stored  Keys // as the records made so far leave them
-	started bool
+	keys    Keys  // as the feed last published them
+	stored  Keys  // as the feed's records made so far leave them; a cut's full record changes nothing in them
+	started bool  // a record has been made
+	lastPts int64 // its pts, the last one's
 	Stats   ANCStats
 }
 
@@ -50,7 +54,8 @@ type ANCStats struct {
 }
 
 // NewANCKeys makes the key stream of what feed decodes, with pts in timescale (0 = the overlay's default). out
-// is called with each record, in pts order, on the goroutine that calls Feed and before Feed returns.
+// is called with each record, in pts order, on the goroutine that calls Feed or Full and before that call
+// returns.
 func NewANCKeys(timescale int64, feed Feed, out func(rec KeyRecord)) *ANCKeys {
 	if timescale <= 0 {
 		timescale = goavpipe.OverlayDefaultTimescale
@@ -135,11 +140,37 @@ func (a *ANCKeys) emit(pts int64) {
 		return
 	}
 	sort.Strings(rec.Unset)
-	a.started = true
+	a.started, a.lastPts = true, pts
 	a.Stats.Records++
 	if a.out != nil {
 		a.out(rec)
 	}
+}
+
+// Full cuts the stream at pts: it makes the full record of the keys as recorded so far (Keys.FullRecord),
+// hands it to out like any record, counts it in Stats.Records, and returns it. A reader of the stream may start
+// at it. pts is in the stream's timescale, at or after the last record's and before the next packet's: call it
+// before feeding the packet that passes pts. A pts below the last record's is an error, and no record is made.
+// Before the first packet the record holds no key, and the feed's first record is then not full.
+//
+// A running clock is carried to pts in whole milliseconds (Timer.At), from the last record the feed's samples
+// made of it and not from an earlier cut: read through the full record it is at most a millisecond off the
+// clock carried from that record, however many cuts came before. The feed's later samples are still compared
+// with that record, so what a reader shows is within a millisecond of what ToleranceMs is checked against.
+func (a *ANCKeys) Full(pts int64) (KeyRecord, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.started && pts < a.lastPts {
+		return KeyRecord{}, fmt.Errorf("stamp: full record at pts %d after a record at %d", pts, a.lastPts)
+	}
+	// stored is left as it is: the next cut carries a timer from its record again, not from this one
+	rec := a.stored.FullRecord(pts, a.timescale)
+	a.started, a.lastPts = true, pts
+	a.Stats.Records++
+	if a.out != nil {
+		a.out(rec)
+	}
+	return rec, nil
 }
 
 // predicted reports whether the timer as recorded already says what now does: the same state once carried to

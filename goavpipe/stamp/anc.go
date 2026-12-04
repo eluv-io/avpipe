@@ -22,10 +22,12 @@ type ANC struct {
 	keys     *ANCKeys
 	stamper  *Stamper
 
-	mu     sync.Mutex
-	writer KeyWriter
-	failed int // records that could not be stored or stamped
-	Stats  ANCStats
+	mu       sync.Mutex
+	writer   KeyWriter
+	failed   int   // records that could not be stored or stamped
+	stampErr error // why the last record handed to record was not stamped, nil when it was
+	// Stats is current after each Feed and Full. Read it where neither can run.
+	Stats ANCStats
 }
 
 // NewANC makes a stamper writing KindOverlay events of timescale into log: what feed decodes, as bindings show it.
@@ -54,33 +56,49 @@ func (a *ANC) SetKeyWriter(w KeyWriter) {
 // KeyHeader is the header of the key stream the records make. See ANCKeys.Header.
 func (a *ANC) KeyHeader(videoStartPts int64) KeyHeader { return a.keys.Header(videoStartPts) }
 
-// record takes a key record from the feed. Caller holds mu.
+// record takes a key record from the keys. Caller holds mu.
 func (a *ANC) record(rec KeyRecord) {
 	if a.writer != nil {
 		if err := a.writer.Write(rec); err != nil {
 			a.failed++
 		}
 	}
-	if _, err := a.stamper.Apply(rec); err != nil {
+	_, a.stampErr = a.stamper.Apply(rec)
+	if a.stampErr != nil {
 		a.failed++
 	}
 }
 
-// Full cuts the key stream at pts: the full record of the keys as recorded so far (Keys.FullRecord) is stored
-// with the key writer and stamped like any record, and returned. A reader of the stored stream may start at it.
-// pts is in the stamper's timescale, at or after the last record's and before the next packet's: call it before
-// feeding the packet that passes pts, and before sealing the log past it. A pts below the last event's is an
-// error and changes nothing; a record that cannot be written is counted in Stats.Errors and still stamped.
+// refresh brings Stats up to date. Caller holds mu.
+func (a *ANC) refresh() {
+	a.Stats = a.keys.Stats
+	a.Stats.Events = a.stamper.Events()
+	a.Stats.Errors += a.failed
+}
+
+// Full cuts the key stream at pts (ANCKeys.Full): the full record of the keys as recorded so far is stored with
+// the key writer, stamped like any record, counted in Stats.Records, and returned. A reader of the stored
+// stream may start at it, and makes there the event this makes. pts is in the stamper's timescale, at or after
+// the last record's and before the next packet's: call it before feeding the packet that passes pts, and before
+// sealing the log up to it.
+//
+// A pts below the last record's, or one the log is already sealed at or past, is an error: no record is made
+// and nothing changes. A record that cannot be written is counted in Stats.Errors and still stamped. A record
+// the log refuses is counted there too and returned with the error: it is in the stored stream, without its
+// event in the log.
 func (a *ANC) Full(pts int64) (KeyRecord, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if last := a.stamper.Last(); last != nil && pts < last.Pts {
-		return KeyRecord{}, fmt.Errorf("stamp: full record at pts %d after an event at %d", pts, last.Pts)
+	if seal, ok := a.log.SealOf(goavpipe.KindOverlay); ok && pts <= seal {
+		return KeyRecord{}, fmt.Errorf("stamp: full record at pts %d in a log sealed at %d", pts, seal)
 	}
-	rec := a.stamper.Keys().FullRecord(pts, a.stamper.timescale)
-	a.record(rec)
-	a.Stats.Events = a.stamper.Events()
-	return rec, nil
+	a.stampErr = nil
+	rec, err := a.keys.Full(pts)
+	a.refresh()
+	if err != nil {
+		return KeyRecord{}, err
+	}
+	return rec, a.stampErr
 }
 
 // Feed takes one ancillary packet. Parse errors are counted, not returned: the feed goes on with the next packet.
@@ -89,9 +107,7 @@ func (a *ANC) Feed(p *goavpipe.AncPacket) {
 	defer a.mu.Unlock()
 	a.keys.ToleranceMs = a.bindings.ToleranceMs
 	pts, ok := a.keys.Feed(p)
-	a.Stats = a.keys.Stats
-	a.Stats.Events = a.stamper.Events()
-	a.Stats.Errors += a.failed
+	a.refresh()
 	if ok {
 		a.log.Seal(goavpipe.KindOverlay, pts)
 	}

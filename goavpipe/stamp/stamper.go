@@ -22,11 +22,17 @@ type Stamper struct {
 	timescale int64
 	bindings  *Bindings
 
-	mu     sync.Mutex
-	keys   Keys
-	seq    int64
-	last   *goavpipe.OverlayEvent // the last event appended
-	events int
+	mu sync.Mutex
+	// keys is what a reader of the stream has: a timer as of the last record of it, a cut (Full) included.
+	// base is the same but for the cuts: a timer as of its last record that was applied, so that each cut
+	// carries a running clock from there and the rounding of one cut is not in the next.
+	keys    Keys
+	base    Keys
+	applied bool  // a record has been applied
+	lastPts int64 // its pts, the last one's
+	seq     int64
+	last    *goavpipe.OverlayEvent // the last event appended
+	events  int
 }
 
 // NewStamper makes a stamper that appends KindOverlay events to log, for records with pts in timescale (0 = the
@@ -36,58 +42,66 @@ func NewStamper(log *Log, timescale int64, bindings *Bindings) *Stamper {
 		timescale = goavpipe.OverlayDefaultTimescale
 	}
 	log.kindMake(goavpipe.KindOverlay)
-	return &Stamper{log: log, timescale: timescale, bindings: bindings, keys: Keys{}}
+	return &Stamper{log: log, timescale: timescale, bindings: bindings, keys: Keys{}, base: Keys{}}
 }
 
 // Apply takes the stream's next record and reports whether it made an event. Records come in Pts order: one
-// with a Pts below the last event's is an error and changes nothing.
+// with a Pts below that of the last record applied, whether or not that one made an event, is an error. So is
+// an event the log refuses. An error changes nothing: the record is not applied.
 func (s *Stamper) Apply(rec KeyRecord) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.apply(rec)
+	return s.apply(rec, false)
 }
 
 // Full makes the full record of the keys as applied so far at pts (Keys.FullRecord), applies it, and returns
 // it for the caller to store in the stream at this place. It is how a stream is cut where a reader may start,
 // such as the start of a part: the record changes nothing that is shown, and the event it makes is the one a
-// reader starting there makes. A pts below the last event's is an error and changes nothing. A log that is
-// sealed is cut before the seal passes pts.
+// reader starting there makes. pts is at or after the last record applied: a pts below it is an error and
+// changes nothing, as in Apply. A log that is sealed is cut before the seal reaches pts.
+//
+// A running clock is carried to pts in whole milliseconds (Timer.At), from the last record of it that was
+// applied and not from an earlier cut. Read through the full record it is so at most a millisecond off the
+// clock carried from its own record, however many cuts came before.
 func (s *Stamper) Full(pts int64) (KeyRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rec := s.keys.FullRecord(pts, s.timescale)
-	if _, err := s.apply(rec); err != nil {
+	rec := s.base.FullRecord(pts, s.timescale)
+	if _, err := s.apply(rec, true); err != nil {
 		return KeyRecord{}, err
 	}
 	return rec, nil
 }
 
-// apply is Apply. Caller holds mu.
-func (s *Stamper) apply(rec KeyRecord) (bool, error) {
-	if s.last != nil && rec.Pts < s.last.Pts {
-		return false, fmt.Errorf("stamp: key record at pts %d after an event at %d", rec.Pts, s.last.Pts)
+// apply is Apply; cut says the record is the stamper's own full record. Caller holds mu.
+func (s *Stamper) apply(rec KeyRecord, cut bool) (bool, error) {
+	if s.applied && rec.Pts < s.lastPts {
+		return false, fmt.Errorf("stamp: key record at pts %d after one at %d", rec.Pts, s.lastPts)
 	}
+	// The record is applied to copies, which become the keys once the log has taken the event
+	keys, base := s.keys.copy(), s.base
+	rec.ApplyTo(keys)
+	if !cut {
+		base = s.base.copy()
+		rec.ApplyTo(base)
+	}
+	slots := s.bindings.Slots(keys, rec.Pts, s.timescale)
 	// What the keys showed is compared at the record's pts, where a running clock has moved on by itself
-	var before map[string]goavpipe.SlotValue
-	if s.last != nil {
-		before = s.bindings.Slots(s.keys, rec.Pts, s.timescale)
+	made := s.last == nil || rec.Full || !sameSlots(s.bindings.Slots(s.keys, rec.Pts, s.timescale), slots)
+	if made {
+		ev := goavpipe.OverlayEvent{
+			TimedEvent: goavpipe.TimedEvent{Seq: s.seq + 1, Pts: rec.Pts, Kind: goavpipe.KindOverlay},
+			Slots:      slots,
+		}
+		if err := s.log.Append(ev); err != nil {
+			return false, err
+		}
+		s.seq++
+		s.events++
+		s.last = &ev
 	}
-	rec.ApplyTo(s.keys)
-	slots := s.bindings.Slots(s.keys, rec.Pts, s.timescale)
-	if s.last != nil && !rec.Full && sameSlots(before, slots) {
-		return false, nil
-	}
-	ev := goavpipe.OverlayEvent{
-		TimedEvent: goavpipe.TimedEvent{Seq: s.seq + 1, Pts: rec.Pts, Kind: goavpipe.KindOverlay},
-		Slots:      slots,
-	}
-	if err := s.log.Append(ev); err != nil {
-		return false, err
-	}
-	s.seq++
-	s.events++
-	s.last = &ev
-	return true, nil
+	s.keys, s.base, s.applied, s.lastPts = keys, base, true, rec.Pts
+	return made, nil
 }
 
 // SetSeq makes the next event's Seq n+1, for a log that already holds events of this kind up to Seq n.
@@ -97,7 +111,7 @@ func (s *Stamper) SetSeq(n int64) {
 	s.mu.Unlock()
 }
 
-// Keys returns a copy of the keys as the records applied so far leave them.
+// Keys returns a copy of the keys as the records applied so far leave them, a cut's full record included.
 func (s *Stamper) Keys() Keys {
 	s.mu.Lock()
 	defer s.mu.Unlock()
