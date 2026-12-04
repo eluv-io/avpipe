@@ -11,7 +11,8 @@ import (
 // a Log whenever what the bindings show of the keys has changed. An event is the complete state of the bound
 // slots at the record's pts, in the stream's timescale and on its timeline; a record that changes only keys no
 // slot is bound to makes no event. The first record always makes one, so the log says what the overlay shows
-// from the stream's start.
+// from the stream's start, and so does every full record: a reader that starts at it makes one there, and with
+// an event of their own at the same pts both show a running clock from the same reading.
 //
 // The same records give the same events wherever they are bound: on the recorder as a feed makes them (ANC), or
 // later from a stored stream. The stamper does not seal the log; its caller knows how far the records are final.
@@ -43,6 +44,26 @@ func NewStamper(log *Log, timescale int64, bindings *Bindings) *Stamper {
 func (s *Stamper) Apply(rec KeyRecord) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.apply(rec)
+}
+
+// Full makes the full record of the keys as applied so far at pts (Keys.FullRecord), applies it, and returns
+// it for the caller to store in the stream at this place. It is how a stream is cut where a reader may start,
+// such as the start of a part: the record changes nothing that is shown, and the event it makes is the one a
+// reader starting there makes. A pts below the last event's is an error and changes nothing. A log that is
+// sealed is cut before the seal passes pts.
+func (s *Stamper) Full(pts int64) (KeyRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec := s.keys.FullRecord(pts, s.timescale)
+	if _, err := s.apply(rec); err != nil {
+		return KeyRecord{}, err
+	}
+	return rec, nil
+}
+
+// apply is Apply. Caller holds mu.
+func (s *Stamper) apply(rec KeyRecord) (bool, error) {
 	if s.last != nil && rec.Pts < s.last.Pts {
 		return false, fmt.Errorf("stamp: key record at pts %d after an event at %d", rec.Pts, s.last.Pts)
 	}
@@ -53,7 +74,7 @@ func (s *Stamper) Apply(rec KeyRecord) (bool, error) {
 	}
 	rec.ApplyTo(s.keys)
 	slots := s.bindings.Slots(s.keys, rec.Pts, s.timescale)
-	if s.last != nil && sameSlots(before, slots) {
+	if s.last != nil && !rec.Full && sameSlots(before, slots) {
 		return false, nil
 	}
 	ev := goavpipe.OverlayEvent{

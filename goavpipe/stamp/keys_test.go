@@ -322,3 +322,257 @@ func TestStamperOrder(t *testing.T) {
 	assert.Equal(t, "VIS", *ev.Slots["away"].Text)
 	assert.Equal(t, 2, s.Events())
 }
+
+// A full record holds every key as of its pts: a running timer carried there in whole milliseconds, a countdown
+// stopped at 0, everything else as it is.
+func TestKeysFullRecord(t *testing.T) {
+	const at = 900000
+	timer := func(ms int64, running, up bool) Timer {
+		return Timer{ClockState: goavpipe.ClockState{Ms: ms, Running: running, Up: up}, Pts: at}
+	}
+	k := Keys{"home": "HOM", "score_home": 4, "horn": true,
+		"clock": timer(720000, true, false), "shot": timer(1500, true, false),
+		"break": timer(5000, false, false), "elapsed": timer(1000, true, true)}
+
+	// 2 s and 45 ticks later: half a millisecond is rounded down
+	pts := int64(at + 2*90000 + 45)
+	rec := k.FullRecord(pts, 90000)
+	assert.Equal(t, pts, rec.Pts)
+	assert.True(t, rec.Full)
+	assert.Empty(t, rec.Unset)
+	moved := func(ms int64, running, up bool) Timer {
+		return Timer{ClockState: goavpipe.ClockState{Ms: ms, Running: running, Up: up}, Pts: pts}
+	}
+	assert.Equal(t, Keys{"home": "HOM", "score_home": 4, "horn": true,
+		"clock": moved(718000, true, false), "shot": moved(0, true, false),
+		"break": moved(5000, false, false), "elapsed": moved(3000, true, true)}, rec.Set)
+	assert.Equal(t, timer(720000, true, false), k["clock"], "the keys are not changed")
+	assert.Equal(t, rec.Set["clock"], k["clock"].(Timer).At(pts, 90000))
+
+	// read through a full record a running clock can be a millisecond behind: each step drops its own fraction
+	clock := Timer{ClockState: goavpipe.ClockState{Ms: 10000, Running: true}}
+	assert.Equal(t, int64(9999), clock.At(120, 90000).Ms)
+	assert.Equal(t, int64(10000), clock.At(60, 90000).At(120, 90000).Ms)
+
+	// applied to anything, it leaves exactly its keys
+	other := Keys{"away": "VIS", "clock": timer(1, false, false)}
+	rec.ApplyTo(other)
+	assert.Equal(t, rec.Set, other)
+
+	// keys without a value make a full record without keys, which is not an empty record: it unsets every key
+	none := Keys{}.FullRecord(pts, 0)
+	assert.True(t, none.Full)
+	assert.Empty(t, none.Set)
+	assert.False(t, none.Empty())
+
+	// as a line and back
+	h := KeyHeader{Timescale: 90000, Kinds: map[string]KeyKind{"home": KeyString, "score_home": KeyNumber,
+		"horn": KeyBool, "clock": KeyTimer, "shot": KeyTimer, "break": KeyTimer, "elapsed": KeyTimer}}
+	buf := &bytes.Buffer{}
+	w, err := NewKeyLineWriter(buf, h)
+	require.NoError(t, err)
+	require.NoError(t, w.Write(rec))
+	r, err := NewKeyLineReader(bytes.NewReader(buf.Bytes()))
+	require.NoError(t, err)
+	read := readKeyRecords(t, r)
+	require.Len(t, read, 1)
+	assert.Equal(t, rec, read[0])
+}
+
+// A stamper's full record changes nothing that is shown and still makes an event, at any pts from the last
+// event's on.
+func TestStamperFull(t *testing.T) {
+	b, err := NewBindings(NewVenueFeed(), nil, nil)
+	require.NoError(t, err)
+	log := NewLog()
+	s := NewStamper(log, 1000, b)
+
+	// before any record: no key has a value
+	rec, err := s.Full(50)
+	require.NoError(t, err)
+	assert.True(t, rec.Full)
+	assert.Empty(t, rec.Set)
+	assert.Equal(t, 1, s.Events())
+
+	_, err = s.Apply(KeyRecord{Pts: 100, Set: Keys{"home": "HOM", "time_of_day": "10:00",
+		"clock": Timer{ClockState: goavpipe.ClockState{Ms: 60000, Running: true}}}})
+	require.NoError(t, err)
+	shown := s.Last().Slots
+
+	rec, err = s.Full(2600)
+	require.NoError(t, err)
+	assert.Equal(t, Keys{"home": "HOM", "time_of_day": "10:00",
+		"clock": Timer{ClockState: goavpipe.ClockState{Ms: 57500, Running: true}, Pts: 2600}}, rec.Set,
+		"every key, also one no slot shows")
+	assert.Equal(t, 3, s.Events(), "a full record always makes an event")
+	ev := s.Last()
+	assert.Equal(t, int64(2600), ev.Pts)
+	assert.Equal(t, int64(3), ev.Seq)
+	assert.Equal(t, "HOM", *ev.Slots["home"].Text)
+	assert.Equal(t, goavpipe.ClockState{Ms: 57500, Running: true}, *ev.Slots["clock"].Clock, "the clock as of the cut")
+	for name, v := range shown {
+		if name != "clock" {
+			assert.Equal(t, v, ev.Slots[name], name)
+		}
+	}
+	assert.Equal(t, rec.Set, s.Keys())
+
+	_, err = s.Full(2599)
+	assert.ErrorContains(t, err, "pts 2599 after an event at 2600")
+	assert.Equal(t, 3, s.Events(), "a refused cut changes nothing")
+	_, err = s.Full(2600)
+	require.NoError(t, err, "at the last event's pts")
+	assert.Equal(t, 4, s.Events())
+}
+
+// keysCutGame feeds venueGame at 90 kHz with the stream cut at the given pts, and returns the stamper's events,
+// the stored stream and the full records the cuts made.
+func keysCutGame(t *testing.T, cuts ...int64) ([]goavpipe.Timed, []byte, []KeyRecord) {
+	t.Helper()
+	feed := NewVenueFeed()
+	b, err := NewBindings(feed, nil, nil)
+	require.NoError(t, err)
+	log := NewLog()
+	a := NewANC(log, 90000, feed, b)
+	buf := &bytes.Buffer{}
+	w, err := NewKeyLineWriter(buf, a.KeyHeader(1800000000))
+	require.NoError(t, err)
+	a.SetKeyWriter(w)
+	var fulls []KeyRecord
+	f := &feeder{a: a, pts: 1800000000}
+	f.before = func(pts int64) {
+		for len(cuts) > 0 && cuts[0] <= pts {
+			rec, err := a.Full(cuts[0])
+			require.NoError(t, err)
+			fulls = append(fulls, rec)
+			cuts = cuts[1:]
+		}
+	}
+	venueGame(f)
+	require.Empty(t, cuts, "every cut is inside the game")
+	assert.Zero(t, a.Stats.Errors)
+	return log.Events(goavpipe.KindOverlay), buf.Bytes(), fulls
+}
+
+// keysBound binds a stored stream to the default layout and returns the events.
+func keysBound(t *testing.T, stream []byte) []goavpipe.Timed {
+	t.Helper()
+	r, err := NewKeyLineReader(bytes.NewReader(stream))
+	require.NoError(t, err)
+	b, err := NewBindings(r.Header().WithDefaults(NewVenueFeed().DefaultBindings()), nil, nil)
+	require.NoError(t, err)
+	log := NewLog()
+	s := NewStamper(log, r.Header().Timescale, b)
+	for _, rec := range readKeyRecords(t, r) {
+		_, err := s.Apply(rec)
+		require.NoError(t, err)
+	}
+	return log.Events(goavpipe.KindOverlay)
+}
+
+// A stream cut with full records can be read from any of them: the reader makes the events the recorder's own
+// stamper made from there on, and a reader of the whole stream makes all of them. Against the same game stored
+// without cuts, a cut adds one event, and a running clock read through it is at most a millisecond off.
+func TestFullRecordStartsAReader(t *testing.T) {
+	const start = 1800000000
+	// The game clock starts about 7 frames in and runs for 5 s. One cut before it runs, two while it does,
+	// none of them on a frame or on a whole millisecond since the clock's reading; one after it has stopped,
+	// before the game's last frame.
+	cuts := []int64{start + 5*1501 + 700, start + 100000 + 37, start + 300000 + 71, start + 463000 + 13}
+	events, stream, fulls := keysCutGame(t, cuts...)
+	require.Len(t, fulls, len(cuts))
+	plainEvents, plainStream, _ := keysCutGame(t)
+	require.Len(t, events, len(plainEvents)+len(cuts), "a cut makes one event")
+
+	// 1. The whole stream, with its full records, gives the recorder's events
+	assert.Equal(t, events, keysBound(t, stream))
+
+	lines := strings.SplitAfter(strings.TrimSuffix(string(stream), "\n"), "\n")
+	header := lines[0]
+	var fullLines []int
+	for i, line := range lines[2:] {
+		if strings.Contains(line, `"full":true`) {
+			fullLines = append(fullLines, i+2)
+		}
+	}
+	require.Len(t, fullLines, len(cuts), "the stream holds a full record per cut, after its first record")
+
+	slotsOf := func(evs []goavpipe.Timed) (out []goavpipe.OverlayEvent) {
+		for _, e := range evs {
+			ev := e.(goavpipe.OverlayEvent)
+			ev.Seq = 0
+			out = append(out, ev)
+		}
+		return out
+	}
+	for n, cut := range cuts {
+		// 2. A reader that starts at the cut's full record makes the recorder's events from the cut on
+		from := keysBound(t, []byte(header+strings.Join(lines[fullLines[n]:], "")+"\n"))
+		var want []goavpipe.Timed
+		for _, e := range events {
+			if e.Timing().Pts >= cut {
+				want = append(want, e)
+			}
+		}
+		require.NotEmpty(t, want)
+		assert.Equal(t, cut, want[0].Timing().Pts, "cut %d: the recorder's event at the cut", n)
+		assert.Equal(t, slotsOf(want), slotsOf(from), "cut %d", n)
+
+		// 3. The full record is the stream without cuts, folded from its start to the cut
+		r, err := NewKeyLineReader(bytes.NewReader(plainStream))
+		require.NoError(t, err)
+		folded, err := KeysAt(r, cut)
+		require.NoError(t, err)
+		if n == 0 {
+			assert.Equal(t, folded.FullRecord(cut, 90000), fulls[n], "cut %d", n)
+		} else {
+			// after an earlier cut a running clock has been read through a full record once already
+			for name, v := range folded.FullRecord(cut, 90000).Set {
+				got := fulls[n].Set[name]
+				if ft, ok := v.(Timer); ok {
+					gt := got.(Timer)
+					assert.InDelta(t, ft.Ms, gt.Ms, 1, "cut %d: %s", n, name)
+					gt.Ms = ft.Ms
+					got = gt
+				}
+				assert.Equal(t, v, got, "cut %d: %s", n, name)
+			}
+			assert.Len(t, fulls[n].Set, len(folded), "cut %d", n)
+		}
+	}
+
+	// 4. Against the game without cuts: the same events at the same pts, apart from the cuts' own, with a clock
+	// that is at most a millisecond off
+	isCut := map[int64]bool{}
+	for _, cut := range cuts {
+		isCut[cut] = true
+	}
+	var kept []goavpipe.OverlayEvent
+	for _, ev := range slotsOf(events) {
+		if !isCut[ev.Pts] {
+			kept = append(kept, ev)
+		}
+	}
+	plain := slotsOf(plainEvents)
+	require.Len(t, kept, len(plain))
+	clockOff := 0
+	for i, want := range plain {
+		got := kept[i]
+		assert.Equal(t, want.Pts, got.Pts, "event %d", i)
+		require.Len(t, got.Slots, len(want.Slots), "event %d", i)
+		for name, wv := range want.Slots {
+			gv := got.Slots[name]
+			if wv.Clock != nil && gv.Clock != nil {
+				assert.InDelta(t, wv.Clock.Ms, gv.Clock.Ms, 1, "event %d: %s", i, name)
+				if wv.Clock.Ms != gv.Clock.Ms {
+					clockOff++
+				}
+				c := *gv.Clock
+				c.Ms = wv.Clock.Ms
+				gv.Clock = &c
+			}
+			assert.Equal(t, wv, gv, "event %d: %s", i, name)
+		}
+	}
+	t.Logf("events %d, with %d cuts; clock values a millisecond off the uncut game: %d", len(plain), len(cuts), clockOff)
+}

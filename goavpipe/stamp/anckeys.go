@@ -114,7 +114,7 @@ func (a *ANCKeys) emit(pts int64) {
 		was, had := a.stored[name]
 		if t, ok := v.(Timer); ok {
 			// A timer is recorded as of the record's pts, whenever the feed sampled it
-			now := Timer{ClockState: carryClock(t.ClockState, (pts-t.Pts)*1000/a.timescale), Pts: pts}
+			now := t.At(pts, a.timescale)
 			if st, ok := was.(Timer); ok && a.predicted(st, now) {
 				continue
 			}
@@ -149,7 +149,7 @@ func (a *ANCKeys) predicted(recorded, now Timer) bool {
 	if tolerance == 0 {
 		tolerance = 50
 	}
-	p := carryClock(recorded.ClockState, (now.Pts-recorded.Pts)*1000/a.timescale)
+	p := recorded.At(now.Pts, a.timescale).ClockState
 	return p == now.ClockState ||
 		p.Running && now.Running && p.Up == now.Up && abs64(p.Ms-now.Ms) <= tolerance
 }

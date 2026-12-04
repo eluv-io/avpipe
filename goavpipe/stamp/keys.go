@@ -16,6 +16,13 @@ type Timer struct {
 	Pts int64
 }
 
+// At returns the timer as of pts: a running clock is carried forward from the timer's own Pts by the time between
+// the two, in whole milliseconds rounded down, and a countdown stops at 0; a stopped clock keeps its reading. The
+// result's Pts is pts. timescale is the unit of both pts; pts is at or after the timer's own.
+func (t Timer) At(pts, timescale int64) Timer {
+	return Timer{ClockState: carryClock(t.ClockState, (pts-t.Pts)*1000/timescale), Pts: pts}
+}
+
 // setTimer publishes a clock. An unchanged state keeps its Pts: a running clock is carried from the sample that
 // first showed it, not from a repeat of that sample.
 func (k Keys) setTimer(name string, c goavpipe.ClockState, pts int64) {
