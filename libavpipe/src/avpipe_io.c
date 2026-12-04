@@ -42,6 +42,8 @@ elv_io_open(
     ioctx_t *outctx = (ioctx_t *) calloc(1, sizeof(ioctx_t));
     out_tracker_t *out_tracker = (out_tracker_t *) format_ctx->avpipe_opaque;
     avpipe_io_handler_t *out_handlers = out_tracker->out_handlers;
+    /* The pts of a segment opened now: that of the packet being written, when the muxer opens it for one */
+    const int64_t seg_pts = out_tracker->writing ? out_tracker->writing_pts : AV_NOPTS_VALUE;
 
     if (strstr(url, "chunk")) {
         /* Regular segment */
@@ -59,6 +61,7 @@ elv_io_open(
         else
             outctx->type = avpipe_audio_segment;
         outctx->seg_index = out_tracker->seg_index;
+        outctx->pts = seg_pts;
         out_tracker->seg_index++;
         outctx->inctx = out_tracker->inctx;
 
@@ -147,11 +150,13 @@ elv_io_open(
                     return -1;
                 }
                 outctx->seg_index = out_tracker->seg_index;
+                outctx->pts = seg_pts;
                 out_tracker->seg_index++;
                 outctx->inctx = out_tracker->inctx;
             } else if (strstr(url, "ts-segment")) {
                 outctx->type = avpipe_mpegts_segment;
                 outctx->seg_index = out_tracker->seg_index;
+                outctx->pts = seg_pts;
                 out_tracker->seg_index++;
                 outctx->inctx = out_tracker->inctx;
             } else if (!strncmp(url, "fmp4", 4)) {
@@ -159,6 +164,7 @@ elv_io_open(
             } else if (strstr(url, "segment")) {
                 outctx->type = avpipe_mp4_segment;
                 outctx->seg_index = out_tracker->seg_index;
+                outctx->pts = seg_pts;
                 out_tracker->seg_index++;
                 outctx->inctx = out_tracker->inctx;
             }

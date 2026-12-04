@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/eluv-io/avpipe/broadcastproto/transport"
@@ -209,6 +210,10 @@ func (a AVType) AVClass() AVClass {
 
 // This is corresponding to AV_NOPTS_VALUE
 const AvNoPtsValue = uint64(0x8000000000000000)
+
+// NoPts is AV_NOPTS_VALUE as a pts: no timestamp. It is what an OutputOpener is given for a segment whose
+// first frame is not known when the segment is opened.
+const NoPts = int64(math.MinInt64)
 
 type XcType int
 
