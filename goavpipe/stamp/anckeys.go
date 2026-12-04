@@ -140,7 +140,11 @@ func (a *ANCKeys) emit(pts int64) {
 		return
 	}
 	sort.Strings(rec.Unset)
-	a.started, a.lastPts = true, pts
+	// A feed that emits out of order does not take the stream's last pts back with it
+	if !a.started || pts > a.lastPts {
+		a.lastPts = pts
+	}
+	a.started = true
 	a.Stats.Records++
 	if a.out != nil {
 		a.out(rec)
