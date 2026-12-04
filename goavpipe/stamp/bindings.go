@@ -253,7 +253,7 @@ func (b *Bindings) value(s *boundSlot, keys Keys, pts, timescale int64) goavpipe
 		if !ok {
 			return goavpipe.HideValue()
 		}
-		c := carryClock(t.ClockState, (pts-t.Pts)*1000/timescale)
+		c := t.At(pts, timescale).ClockState
 		return goavpipe.SlotValue{Clock: &c}
 	case s.b.Renderer == goavpipe.OverlayRendererTemplate:
 		state := map[string]any{}

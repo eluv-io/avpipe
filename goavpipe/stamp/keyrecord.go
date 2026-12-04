@@ -84,6 +84,29 @@ func (r KeyRecord) ApplyTo(k Keys) {
 	}
 }
 
+// FullRecord returns the keys as one full record at pts: every key that has a value, a timer as of pts
+// (Timer.At), in timescale (0 = the overlay's default). The keys are those of a stream as applied up to pts
+// (KeyRecord.ApplyTo, KeysAt, Stamper.Keys), and pts is at or after the stream's last record.
+//
+// It is the record a stream is cut with: a reader that starts at it has the keys a reader of the stream from
+// its start has there, so what comes before it is not needed. A timer is carried in whole milliseconds, so a
+// clock read through the full record can be up to a millisecond off the one carried from its earlier record;
+// a stream's readers agree with each other when all of them apply the full record, which is why it is written
+// into the stream and not made by each reader for itself.
+func (k Keys) FullRecord(pts, timescale int64) KeyRecord {
+	if timescale <= 0 {
+		timescale = goavpipe.OverlayDefaultTimescale
+	}
+	rec := KeyRecord{Pts: pts, Full: true, Set: make(Keys, len(k))}
+	for name, v := range k {
+		if t, ok := v.(Timer); ok {
+			v = t.At(pts, timescale)
+		}
+		rec.Set[name] = v
+	}
+	return rec
+}
+
 // KeyWriter stores a key stream. The header is given when the writer is made.
 type KeyWriter interface {
 	// Write adds a record. Records are written in Pts order; a record with a Pts below the previous one's, or

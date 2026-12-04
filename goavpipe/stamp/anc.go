@@ -1,6 +1,7 @@
 package stamp
 
 import (
+	"fmt"
 	"sync"
 
 	"github.com/eluv-io/avpipe/goavpipe"
@@ -63,6 +64,23 @@ func (a *ANC) record(rec KeyRecord) {
 	if _, err := a.stamper.Apply(rec); err != nil {
 		a.failed++
 	}
+}
+
+// Full cuts the key stream at pts: the full record of the keys as recorded so far (Keys.FullRecord) is stored
+// with the key writer and stamped like any record, and returned. A reader of the stored stream may start at it.
+// pts is in the stamper's timescale, at or after the last record's and before the next packet's: call it before
+// feeding the packet that passes pts, and before sealing the log past it. A pts below the last event's is an
+// error and changes nothing; a record that cannot be written is counted in Stats.Errors and still stamped.
+func (a *ANC) Full(pts int64) (KeyRecord, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if last := a.stamper.Last(); last != nil && pts < last.Pts {
+		return KeyRecord{}, fmt.Errorf("stamp: full record at pts %d after an event at %d", pts, last.Pts)
+	}
+	rec := a.stamper.Keys().FullRecord(pts, a.stamper.timescale)
+	a.record(rec)
+	a.Stats.Events = a.stamper.Events()
+	return rec, nil
 }
 
 // Feed takes one ancillary packet. Parse errors are counted, not returned: the feed goes on with the next packet.

@@ -35,11 +35,16 @@ type feeder struct {
 	a   *ANC
 	pts int64
 	n   int
+	// before, when set, is called with each frame's pts before the frame is fed
+	before func(pts int64)
 }
 
 func (f *feeder) frame(payload []byte) int64 {
 	pts := f.pts + int64(f.n)*1001*90/60 // 1501.5 ticks per frame, floored per frame
 	f.n++
+	if f.before != nil {
+		f.before(pts)
+	}
 	f.a.Feed(&goavpipe.AncPacket{Pts: pts, TimeBaseNum: 1, TimeBaseDen: 90000, Payload: payload})
 	return pts
 }
