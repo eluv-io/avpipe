@@ -45,6 +45,23 @@ type OutputOpener interface {
 	// Open returns an OutputHandler or an error
 	// h determines uniquely opening input.
 	// fd determines uniquely opening output.
+	//
+	// streamIndex and segIndex name the output: segIndex counts the segments of one output stream from the
+	// job's first; it is 0 for an output that is not a segment, -1 for a manifest and -2 for a key file.
+	//
+	// pts depends on outType:
+	//   - An extracted image (FrameImage): the pts of the frame, as in the image's name.
+	//   - A media segment (DASHVideoSegment, DASHAudioSegment, FMP4VideoSegment, FMP4AudioSegment, MP4Segment,
+	//     MpegtsSegment): the pts of the segment's first frame as it is handed to the muxer, in the output
+	//     stream's time base, which is the one the output's frame-written stats report
+	//     (AV_OUT_STAT_FRAME_WRITTEN, EncodingFrameStats). It is on the job's output timeline, the one
+	//     EncodingFrameStats.LastPts is on, and stays on it when the muxer restarts the timestamps inside
+	//     each segment file ("fmp4-segment"). Frames are written in decode order, so the first frame is the
+	//     segment's key frame. A muxer opens a segment's file while it writes that frame; a segment
+	//     opened at another time has pts NoPts. That is the first segment of the formats that open it with
+	//     the header, before any frame ("fmp4-segment", "segment"), and every segment of an MPEG-TS copy
+	//     (MpegtsSegment), whose streams are interleaved by the muxer.
+	//   - Anything else (init segments, manifests, whole-file outputs): 0.
 	Open(h, fd int64, streamIndex, segIndex int, pts int64, outType AVType) (OutputHandler, error)
 }
 

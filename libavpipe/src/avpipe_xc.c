@@ -2705,8 +2705,11 @@ encode_frame(
             out_handlers->avpipe_stater(outctx, stream_index, out_stat_frame_written);
         }
 
-        /* mux encoded frame */
+        /* mux encoded frame; a segment the muxer opens for it starts at its pts (see out_tracker_t) */
+        out_tracker->writing_pts = output_packet->pts;
+        out_tracker->writing = format_context->nb_streams == 1;
         ret = av_interleaved_write_frame(format_context, output_packet);
+        out_tracker->writing = 0;
         if (ret != 0) {
             elv_err("Error %d writing output packet index=%d into stream_index=%d: %s, url=%s",
                 ret, output_packet->stream_index, stream_index, av_err2str(ret), params->url);
@@ -2777,13 +2780,17 @@ do_bypass(
         const int64_t written_pts = packet->pts;
         const AVRational written_time_base = format_context->streams[packet->stream_index]->time_base;
 
+        /* A segment the muxer opens for the packet starts at its pts (see out_tracker_t) */
+        out_tracker_t *out_tracker = (out_tracker_t *) format_context->avpipe_opaque;
+        out_tracker->writing_pts = written_pts;
+        out_tracker->writing = format_context->nb_streams == 1;
         int rc = av_interleaved_write_frame(format_context, packet);
+        out_tracker->writing = 0;
         if (rc < 0) {
             elv_err("Failure in copying bypass packet xc_type=%d error=%s (%d) url=%s", p->xc_type, av_err2str(rc), rc, p->url);
             return eav_write_frame;
         }
 
-        out_tracker_t *out_tracker = (out_tracker_t *) format_context->avpipe_opaque;
         avpipe_io_handler_t *out_handlers = out_tracker->out_handlers;
         ioctx_t *outctx = out_tracker->last_outctx;
 

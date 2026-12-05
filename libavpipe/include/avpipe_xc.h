@@ -370,7 +370,10 @@ typedef struct ioctx_t {
     int64_t first_key_frame_pts;
 
     /* Output handlers specific data */
-    int64_t pts;                /* frame pts */
+    int64_t pts;                /* An image: the frame's pts. A segment: the pts of its first frame as handed to
+                                 * the muxer, in the output stream's time base; AV_NOPTS_VALUE for a segment
+                                 * opened while no frame is being written (the first one of a segment muxer).
+                                 * It is what the output opener is given. */
     int     stream_index;       /* usually (but not always) video=0 and audio=1 */
     int     seg_index;          /* segment index if this ioctx is a segment */
 
@@ -961,6 +964,18 @@ typedef struct out_tracker_t {
     int audio_stream_index;
 
     int output_stream_index;
+
+    /*
+     * The packet being handed to the muxer: writing is set around the muxer call, writing_pts is the
+     * packet's pts. A muxer opens a segment's file while it writes the segment's first packet, so
+     * elv_io_open() takes that segment's first pts from here.
+     *
+     * This holds for an output with one stream, which every encoder output is: the muxer then writes the
+     * packet it is handed. With more streams it interleaves them and may write a queued packet of another
+     * stream, in another time base, so writing stays 0 there and the segment is opened without a pts.
+     */
+    int     writing;
+    int64_t writing_pts;
 } out_tracker_t;
 
 typedef struct encoding_frame_stats_t {
