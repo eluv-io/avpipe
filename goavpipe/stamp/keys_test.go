@@ -714,6 +714,19 @@ func TestANCKeysFull(t *testing.T) {
 	require.Len(t, recs, 2)
 	assert.Equal(t, 2, keys.Stats.Records)
 
+	// a record the feed makes late, below the last one's pts, does not take the stream's last pts back: a cut
+	// between the two is still refused
+	feed.step = func(k Keys, pts int64) { k["note"] = "late" }
+	packet(45)
+	require.Len(t, recs, 3)
+	assert.Equal(t, int64(45), recs[2].Pts)
+	_, err = keys.Full(60)
+	assert.ErrorContains(t, err, "full record at pts 60 after a record at 90")
+	require.Len(t, recs, 3)
+	feed.step = func(k Keys, pts int64) { delete(k, "note") }
+	packet(90)
+	require.Len(t, recs, 4)
+
 	// The clock runs on by itself: the feed publishes the same state with every packet. 20 cuts, each 89/90 ms
 	// past a whole millisecond since the one before, so each rounds nearly a millisecond away; a packet follows
 	// each. A reader applies every record.
@@ -742,7 +755,7 @@ func TestANCKeysFull(t *testing.T) {
 		}
 	}
 	assert.Equal(t, int64(1), worst, "a cut can cost a millisecond")
-	require.Len(t, recs, 22)
+	require.Len(t, recs, 24)
 	assert.Equal(t, len(recs), keys.Stats.Records, "every record is counted, the full ones too")
 	assert.Zero(t, keys.Stats.Errors)
 
@@ -753,9 +766,9 @@ func TestANCKeysFull(t *testing.T) {
 		k.setTimer("clock", c, pts)
 	}
 	packet(at + 9000)
-	require.Len(t, recs, 23)
-	assert.False(t, recs[22].Full)
-	assert.Contains(t, recs[22].Set, "clock")
+	require.Len(t, recs, 25)
+	assert.False(t, recs[24].Full)
+	assert.Contains(t, recs[24].Set, "clock")
 }
 
 // An ANC's cut goes through its keys, its writer and its stamper, and its stats say so at once.
