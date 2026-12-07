@@ -4957,10 +4957,10 @@ check_params(
         params->xc_type = xc_all;
     }
 
-    if (params->start_pts < 0) {
-        elv_err("Start PTS can not be negative, url=%s", params->url);
-        return eav_param;
-    }
+//     if (params->start_pts < 0) {
+//         elv_err("Start PTS can not be negative, url=%s", params->url);
+//         return eav_param;
+//     }
 
     if (params->watermark_text != NULL && (strlen(params->watermark_text) > (WATERMARK_STRING_SZ-1))){
         elv_err("Watermark too large, url=%s, wm_text size=%d", params->url, (int) strlen(params->watermark_text));
