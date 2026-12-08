@@ -6,7 +6,6 @@ import (
 
 	"github.com/eluv-io/avpipe/augmentors"
 	"github.com/eluv-io/avpipe/augmentors/tgi"
-	"github.com/eluv-io/avpipe/augmentors/tgi/sample"
 	"github.com/eluv-io/avpipe/goavpipe"
 	"github.com/spf13/cobra"
 )
@@ -43,7 +42,7 @@ func configureAugmentation(cmd *cobra.Command, params *goavpipe.XcParams) (func(
 		return nil, fmt.Errorf("use --augmentor tgi with --augment-metadata DIR")
 	}
 	fps, _ := f.GetString("augment-fps")
-	rate, err := sample.ParseFrameRate(fps)
+	rate, err := augmentors.ParseFrameRate(fps)
 	if err != nil {
 		return nil, fmt.Errorf("--augment-fps: %w", err)
 	}

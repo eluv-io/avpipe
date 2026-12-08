@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"strconv"
+	"strings"
 )
 
 const (
@@ -205,6 +207,27 @@ func (w *Writer) Write(p PDU) error {
 		w.spec = p.TimeSpec
 	}
 	return nil
+}
+
+// ParseFrameRate accepts an integer or a rational NUM/DEN, without float rounding.
+func ParseFrameRate(value string) (FrameRate, error) {
+	parts := strings.Split(value, "/")
+	if len(parts) == 1 {
+		parts = append(parts, "1")
+	}
+	if len(parts) != 2 {
+		return FrameRate{}, fmt.Errorf("fps must be an integer or NUM/DEN")
+	}
+	n, err := strconv.ParseUint(parts[0], 10, 32)
+	if err != nil {
+		return FrameRate{}, fmt.Errorf("invalid fps: %w", err)
+	}
+	d, err := strconv.ParseUint(parts[1], 10, 32)
+	if err != nil {
+		return FrameRate{}, fmt.Errorf("invalid fps: %w", err)
+	}
+	r := FrameRate{Num: uint32(n), Den: uint32(d)}
+	return r, r.Validate()
 }
 
 // FrameRate defines the producer's frame grid. Integer arithmetic rounds each
