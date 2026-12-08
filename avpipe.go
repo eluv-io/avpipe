@@ -37,6 +37,7 @@ package avpipe
 #include "avpipe.h"
 #include "elv_log.h"
 #include <libavutil/channel_layout.h>
+#include <libavfilter/avfilter.h>
 
 // Helper function to safely access the union member. When cgo encounters a
 // C union, it cannot map it to a specific Go type.
@@ -850,6 +851,14 @@ func SetCLoggers() {
 // GetVersion ...
 func Version() string {
 	return C.GoString((*C.char)(unsafe.Pointer(C.avpipe_version())))
+}
+
+// HasFilter reports whether the linked FFmpeg includes the named filter, for
+// example "libplacebo", which Dolby Vision profile 5/20 image extraction needs.
+func HasFilter(name string) bool {
+	cname := C.CString(name)
+	defer C.free(unsafe.Pointer(cname))
+	return C.avfilter_get_by_name(cname) != nil
 }
 
 func getCParams(params *goavpipe.XcParams) (*C.xcparams_t, error) {
