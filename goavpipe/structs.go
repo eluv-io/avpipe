@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/eluv-io/avpipe/augmentors"
 	"strings"
 
 	"github.com/eluv-io/avpipe/broadcastproto/transport"
@@ -399,6 +400,9 @@ type XcParams struct {
 	FadeEndFrame           int         `json:"fade_end_frame,omitempty"`
 	FadeLevel1             float64     `json:"fade_level_1,omitempty"`
 	FadeLevel2             float64     `json:"fade_level_2,omitempty"`
+
+	Augmentation       *augmentors.Config `json:"augmentation,omitempty"`
+	AugmentationSource augmentors.Source  `json:"-"`
 
 	Overlay *OverlayParams `json:"overlay,omitempty"` // Burned-in graphics driven by timed events
 	Events  EventSource    `json:"-"`                 // The job's source of timed events; required with Overlay

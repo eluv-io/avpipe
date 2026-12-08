@@ -378,6 +378,7 @@ func InitTranscode(cmdRoot *cobra.Command) error {
 	}
 
 	cmdRoot.AddCommand(cmdTranscode)
+	augmentationFlags(cmdTranscode)
 
 	cmdTranscode.PersistentFlags().StringP("filename", "f", "", "(mandatory) filename to be transcoded.")
 	cmdTranscode.PersistentFlags().BoolP("bypass", "b", false, "bypass transcoding.")
@@ -1061,6 +1062,11 @@ func doTranscode(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	augmentationSource, err := configureAugmentation(cmd, params)
+	if err != nil {
+		return err
+	}
+
 	// The global input opener is used for stats - if not set, some handlers will fail (eg. mpegts Open)
 	goavpipe.InitIOHandler(&elvxcInputOpener{url: filename, anc: feed}, nil)
 
@@ -1069,18 +1075,27 @@ func doTranscode(cmd *cobra.Command, args []string) error {
 
 	for i := 0; i < int(nThreads); i++ {
 		jobParams := params
-		if stamper != nil || feed != nil {
+		if stamper != nil || feed != nil || augmentationSource != nil {
 			// Each job owns its source handle: avpipe closes it when the job ends
 			p := *params
 			if stamper != nil {
 				p.Events = stamper.handle()
-			} else {
+			} else if feed != nil {
 				p.Events = feed.log.Source(0)
 			}
 			jobParams = &p
 		}
 		go func(params *goavpipe.XcParams, filename string) {
 
+			if augmentationSource != nil {
+				source, err := augmentationSource()
+				if err != nil {
+					done <- err
+					return
+				}
+				params.AugmentationSource = source
+				defer source.Close()
+			}
 			goavpipe.InitUrlIOHandlerIfNotPresent(filename, nil, outOpener)
 
 			err := avpipe.Xc(params)

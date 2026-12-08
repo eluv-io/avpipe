@@ -42,3 +42,10 @@ check-deps:
 
 clean:
 	rm -f sample
+
+.PHONY: noop check-noop
+noop:
+	$(MAKE) -C noop all
+
+check-noop:
+	$(MAKE) -C noop check

@@ -130,6 +130,9 @@ var EAV_BAD_HANDLE = errors.New("EAV_BAD_HANDLE")
 // EAV_OVERLAY is the error returned when the overlay event source fails or a slot update is rejected.
 var EAV_OVERLAY = errors.New("EAV_OVERLAY")
 
+// EAV_AUGMENTATION reports augmentor setup, metadata, or renderer failures.
+var EAV_AUGMENTATION = errors.New("EAV_AUGMENTATION")
+
 // EAV_UNKNOWN is the error returned when error code doesn't exist in avpipeErrors table (below).
 var EAV_UNKNOWN = errors.New("EAV_UNKNOWN")
 
@@ -161,6 +164,7 @@ var avpipeErrors = map[int]error{
 	int(C.eav_io_timeout):           EAV_IO_TIMEOUT,
 	int(C.eav_bad_handle):           EAV_BAD_HANDLE,
 	int(C.eav_overlay):              EAV_OVERLAY,
+	int(C.eav_augmentation):         EAV_AUGMENTATION,
 }
 
 func avpipeError(code C.int) error {

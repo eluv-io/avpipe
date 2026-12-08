@@ -23,7 +23,7 @@ OSNAME := $(shell uname -s)
 
 INCDIRS=-I${FFMPEG_DIST}/include -I../utils/include -Iinclude
 
-OBJS=$(SRCS:%.c=$(BINDIR)/%.o)
+OBJS=$(SRCS:%.c=$(BINDIR)/%.o) $(BINDIR)/augmentor.o $(BINDIR)/tgi_renderer.o
 
 ifdef AVP_VERSION
 VERSION := $(AVP_VERSION)
@@ -45,6 +45,7 @@ install:
 	@(if [ ! -d $(TOP_DIR)/../$(INCDIR) ]; then mkdir $(TOP_DIR)/../$(INCDIR); fi)
 	@echo Installing includes
 	@cp $(INCDIR)/* $(TOP_DIR)/../$(INCDIR)
+	@cp ../augmentors/augmentor.h $(TOP_DIR)/../$(INCDIR)/augmentor.h
 
 avpipelib: $(OBJS)
 	@(if [ ! -d $(LIBDIR) ]; then mkdir $(LIBDIR); fi)
@@ -72,3 +73,11 @@ ifndef FFMPEG_DIST
   $(error FFMPEG_DIST is undefined)
 endif
 
+
+$(BINDIR)/augmentor.o: ../augmentors/augmentor.c
+	@mkdir -p $(BINDIR)
+	gcc ${FLAGS} ${INCDIRS} -c $< -o $@
+
+$(BINDIR)/tgi_renderer.o: ../augmentors/tgi/renderer.c
+	@mkdir -p $(BINDIR)
+	gcc ${FLAGS} ${INCDIRS} -c $< -o $@

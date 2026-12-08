@@ -63,6 +63,7 @@ Time Spec describes what the 8-byte Time field means.
 | `0x01` | `ts_pts` | MPEG transport-stream presentation timestamp, in 90,000 ticks per second, modulo 2^33. |
 | `0x02` | `uw_pts` | Unwrapped presentation timestamp, in 90,000 ticks per second, without the 33-bit wrap. |
 | `0x03` | `frame_offset` | Frame offset in nanoseconds on the producer's timeline. |
+| `0x04` | `frame_number` | Zero-based frame number on the producer's timeline. |
 
 Time Spec `0x00` is invalid. All other Time Specs are reserved.
 
@@ -110,6 +111,21 @@ At 59.94 fps (`60000/1001`), one frame lasts 16,683,333.33 ns. The TGI field
 `frameHash.offset` is the same timeline in milliseconds, so
 `time_ns = round(offset_ms * 1,000,000)` after rounding to the frame grid.
 
+### Frame number Time Spec (`frame_number`)
+
+Time is the original zero-based frame index: 0, 1, 2, and so on. It is encoded
+as the same unsigned 64-bit big-endian integer used by the other Time Specs.
+Gaps retain their original indices; frame numbers do not reset at part or POST
+boundaries. No nanosecond conversion is needed to identify a frame.
+
+The producer's rational frame rate remains required in TGI program data for
+pacing and association with media time. For a frame number `n`, its nanosecond
+position is `round(n * den * 1,000,000,000 / num)` when needed. A `PtsAnchor` still
+expresses its producer position in nanoseconds (`time_ns`) in either wire mode.
+
+Choose one Time Spec for the entire stream. Older receivers that only implement
+`frame_offset` must be updated before consuming `frame_number` (code `0x04`).
+
 ## Length and payload
 
 Length is a four-byte unsigned integer in the range 0 through 4,294,967,295.
@@ -144,8 +160,8 @@ For example, value `5000` is encoded as:
 
 ### TGI metadata
 
-TGI streams use Time Spec `frame_offset`. Payload is one Protobuf message (proto3 binary encoding)
-from the schema in [mads_tgi.proto](mads_tgi.proto), package `mads.tgi.v1`. The
+TGI streams use Time Spec `frame_offset` or `frame_number`. Payload is one Protobuf message (proto3 binary encoding)
+from the schema in [mads_tgi.proto](tgi/mads_tgi.proto), package `mads.tgi.v1`. The
 PDU type selects the message, so the payload carries no extra type tag:
 
 | PDU type | Message | Content |

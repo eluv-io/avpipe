@@ -56,6 +56,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	augmentationbridge "github.com/eluv-io/avpipe/augmentors/bridge"
 	"github.com/eluv-io/avpipe/broadcastproto/mpegts"
 	"github.com/eluv-io/avpipe/goavpipe"
 	"github.com/eluv-io/avpipe/goavpipe/avdesc"
@@ -1071,6 +1072,15 @@ func Xc(params *goavpipe.XcParams) error {
 	}
 	defer cleanupMvhevcRestore()
 
+	augmentation, err := newAugmentation(params)
+	if err != nil {
+		goavpipe.Log.Error(op, err)
+		return EAV_PARAM
+	}
+	if augmentation != nil {
+		defer augmentation.Release()
+	}
+
 	cparams, err := getCParams(params)
 	if err != nil {
 		goavpipe.Log.Error(op, err, "reason", "bad params", "XcParams", params)
@@ -1088,8 +1098,12 @@ func Xc(params *goavpipe.XcParams) error {
 		defer eventSource.release()
 	}
 
+	initCAugmentation(cparams, augmentation)
 	rc := C.xc((*C.xcparams_t)(unsafe.Pointer(cparams)))
 
+	if augmentation != nil && augmentation.Error() != nil {
+		goavpipe.Log.Error(op, augmentation.Error())
+	}
 	err = avpipeError(rc)
 	if err != nil {
 		goavpipe.Log.Error(op, err, "reason", "xc failed", "rc", rc, "XcParams", params)
@@ -1370,8 +1384,9 @@ var cancelableInputOpeners sync.Map // int32 handle -> cancelableInputOpener
 // xcJob represents the state of an avpipe 'xc' job
 // PENDING(SS) - currently only URL mapping but planning to consolidate all job state here
 type xcJob struct {
-	url         string
-	eventSource *eventSourceHandle // closed by XcCancel, released by XcFini
+	url          string
+	eventSource  *eventSourceHandle // closed by XcCancel, released by XcFini
+	augmentation *augmentationbridge.Handle
 }
 
 var (
@@ -1428,12 +1443,22 @@ func XcInit(params *goavpipe.XcParams) (handle int32, retErr error) {
 		goavpipe.Log.Error(op, err, "reason", "bad params", "XcParams", params)
 		return -1, EAV_PARAM
 	}
-	job := &xcJob{url: params.Url, eventSource: eventSource}
+	augmentation, err := newAugmentation(params)
+	if err != nil {
+		if eventSource != nil {
+			eventSource.release()
+		}
+		return -1, EAV_PARAM
+	}
+	job := &xcJob{url: params.Url, eventSource: eventSource, augmentation: augmentation}
 	defer func() {
 		if retErr != nil {
 			// Failures don't return a handle so XcFini cannot be called
 			if job.eventSource != nil {
 				job.eventSource.release()
+			}
+			if job.augmentation != nil {
+				job.augmentation.Release()
 			}
 			goavpipe.Globals.RemoveURLHandlers(job.url)
 		}
@@ -1475,6 +1500,7 @@ func XcInit(params *goavpipe.XcParams) (handle int32, retErr error) {
 		return -1, EAV_PARAM
 	}
 	initCEventSource(cparams, job.eventSource)
+	initCAugmentation(cparams, job.augmentation)
 
 	var cHandle C.int32_t
 	rc := C.xc_init((*C.xcparams_t)(unsafe.Pointer(cparams)), (*C.int32_t)(unsafe.Pointer(&cHandle)))
@@ -1545,6 +1571,9 @@ func XcRun(handle int32) (runErr error) {
 	defer cancelableInputOpeners.Delete(handle)
 	goavpipe.AssociateGIDWithHandle(handle)
 	rc := C.xc_run(C.int32_t(handle))
+	if job, ok := getXCJob(handle); ok && job.augmentation != nil && job.augmentation.Error() != nil {
+		goavpipe.Log.Error("avpipe.XcRun", job.augmentation.Error())
+	}
 	if rc == 0 {
 		return nil
 	}
@@ -1563,6 +1592,9 @@ func XcFini(handle int32) error {
 	goavpipe.Globals.RemoveURLHandlers(job.url)
 	if job.eventSource != nil {
 		job.eventSource.release()
+	}
+	if job.augmentation != nil {
+		job.augmentation.Release()
 	}
 	return nil
 }
@@ -1588,8 +1620,13 @@ func XcCancel(handle int32) error {
 	if v, ok := cancelableInputOpeners.Load(handle); ok {
 		v.(cancelableInputOpener).CancelInput()
 	}
-	if job, ok := getXCJob(handle); ok && job.eventSource != nil {
-		job.eventSource.cancel()
+	if job, ok := getXCJob(handle); ok {
+		if job.eventSource != nil {
+			job.eventSource.cancel()
+		}
+		if job.augmentation != nil {
+			job.augmentation.Cancel()
+		}
 	}
 	if rc == 0 {
 		return nil

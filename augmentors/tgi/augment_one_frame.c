@@ -1,3 +1,5 @@
+//go:build ignore
+
 /*
  * A complete caller of the SmartFeed Augmentor library, in C, end to end.
  *
@@ -10,7 +12,9 @@
  *
  *     ./sfa_augment_one_frame
  *
- * Exit status is 0 when the frame came back augmented.
+ * Use --noop when linked against the CPU-only no-op library. It requires
+ * SFA_UNMODIFIED and verifies that all three planes remain byte-for-byte unchanged.
+ * Without --noop, exit status is 0 only when the frame came back augmented.
  */
 
 #include <stdio.h>
@@ -58,7 +62,7 @@ static void on_log(int level, const char* message, void* user)
     fprintf(stderr, "[augmentor] %s\n", message);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     sfa_init_params params;
     sfa_creative creative;
@@ -79,6 +83,22 @@ int main(void)
     size_t changed = 0;
     size_t i;
     int exit_code = 1;
+    int expect_noop = 0;
+
+    for (int arg = 1; arg < argc; ++arg)
+    {
+        if (!strcmp(argv[arg], "--noop")) expect_noop = 1;
+        else if (!strcmp(argv[arg], "--help") || !strcmp(argv[arg], "-h"))
+        {
+            printf("usage: %s [--noop]\n", argv[0]);
+            return 0;
+        }
+        else
+        {
+            fprintf(stderr, "usage: %s [--noop]\n", argv[0]);
+            return 2;
+        }
+    }
 
     /* Before anything else: the structs below are passed by value, so a library from
      * another version reads them at the wrong offsets rather than refusing them. */
@@ -94,7 +114,7 @@ int main(void)
     luma = (unsigned char*)malloc(luma_bytes);
     chroma_u = (unsigned char*)malloc(chroma_bytes);
     chroma_v = (unsigned char*)malloc(chroma_bytes);
-    before = (unsigned char*)malloc(luma_bytes);
+    before = (unsigned char*)malloc(luma_bytes + 2 * chroma_bytes);
     /* Processing-sized, NOT frame-sized: the mask is indexed in the same space as the corners,
      * and one of any other size is refused rather than stretched. White draws, black does not,
      * so an all-white mask draws the whole placement. */
@@ -113,6 +133,8 @@ int main(void)
     memset(chroma_v, 128, chroma_bytes);
     memset(mask, 255, mask_bytes);
     memcpy(before, luma, luma_bytes);
+    memcpy(before + luma_bytes, chroma_u, chroma_bytes);
+    memcpy(before + luma_bytes + chroma_bytes, chroma_v, chroma_bytes);
 
     for (i = 0; i < (size_t)256 * 128; ++i)
     {
@@ -164,6 +186,32 @@ int main(void)
     metadata.mask_height = PROCESSING_HEIGHT;
 
     status = sfa_augment(node, &frame, &metadata);
+
+    if (expect_noop)
+    {
+        sfa_stats stats = {0};
+        if (status != SFA_UNMODIFIED)
+        {
+            fprintf(stderr, "--noop expected SFA_UNMODIFIED, got %d: %s\n", (int)status, sfa_last_error(node));
+            goto destroy;
+        }
+        if (memcmp(before, luma, luma_bytes) ||
+            memcmp(before + luma_bytes, chroma_u, chroma_bytes) ||
+            memcmp(before + luma_bytes + chroma_bytes, chroma_v, chroma_bytes))
+        {
+            fprintf(stderr, "--noop: frame pixels changed\n");
+            goto destroy;
+        }
+        if (sfa_get_stats(node, &stats) != SFA_OK || stats.frames_seen != 1 ||
+            stats.frames_unmodified != 1 || stats.frames_augmented != 0 || stats.frames_failed != 0)
+        {
+            fprintf(stderr, "--noop: unexpected frame statistics\n");
+            goto destroy;
+        }
+        puts("SFA_UNMODIFIED: frame unchanged (Y, U, V verified)");
+        exit_code = 0;
+        goto destroy;
+    }
 
     switch (status)
     {

@@ -19,6 +19,7 @@
 #include <libavutil/dovi_meta.h>
 
 #include "avpipe_xc.h"
+#include "../../augmentors/augmentor.h"
 #include "avpipe_utils.h"
 #include "avpipe_format.h"
 #include "avpipe_codec.h"
@@ -2824,6 +2825,29 @@ transcode_audio(
     return eav_success;
 }
 
+/* Capture source PTS before equal-duration rewriting and encoder rescaling.
+ * For rebased live parts, StartPts supplies the recording origin in encoder ticks.
+ * This does not change encoded PTS, numbering, duration or packaging behavior. */
+static int process_augmentation(coderctx_t *dec, coderctx_t *enc, xcparams_t *p, AVFrame *frame, int stream_index)
+{
+    if (!p->augmentation) return eav_success;
+    if (!dec->augmentation) {
+        char message[512];
+        dec->augmentation = aug_create(p->augmentation, p->augment_at, p->augment_source, message, sizeof(message));
+        if (!dec->augmentation) { elv_err("Augmentation: %s",message); return eav_augmentation; }
+    }
+    if (frame->pts == AV_NOPTS_VALUE) return eav_augmentation;
+    AVRational input_tb = dec->stream[stream_index]->time_base;
+    AVRational output_tb = enc->codec_context[stream_index]->time_base;
+    int64_t local = av_rescale_q(frame->pts, input_tb, (AVRational){1,90000});
+    int64_t origin = av_rescale_q(p->start_pts, output_tb, (AVRational){1,90000});
+    if ((origin > 0 && local > INT64_MAX-origin) || (origin < 0 && local < INT64_MIN-origin)) return eav_augmentation;
+    int rc = aug_process(dec->augmentation, frame, local+origin, &dec->cancelled);
+    if (rc == AUG_CANCELLED) return eav_cancelled;
+    if (rc < 0) { elv_err("Augmentation: %s", aug_error(dec->augmentation)); return eav_augmentation; }
+    return eav_success;
+}
+
 static int
 transcode_video(
     coderctx_t *decoder_context,
@@ -2900,6 +2924,9 @@ transcode_video(
                 av_err2str(response), p->url);
             return eav_receive_frame;
         }
+
+        ret = process_augmentation(decoder_context, encoder_context, p, frame, stream_index);
+        if (ret != eav_success) { av_frame_unref(frame); return ret; }
 
         if (decoder_context->first_decoding_video_pts == AV_NOPTS_VALUE) {
             decoder_context->first_decoding_video_pts = frame->pts;
@@ -3025,6 +3052,8 @@ transcode_video(
     return eav_success;
 }
 
+static int flush_decoder(coderctx_t *, coderctx_t *, int, xcparams_t *, int);
+
 void *
 transcode_video_func(
     void *p)
@@ -3101,6 +3130,12 @@ transcode_video_func(
             break;
         }
     }
+
+    /* Keep node creation, regular calls, decoder drain and destruction on one
+     * video worker. CUDA device/context state must not migrate to the mux thread. */
+    if (params->augmentation && err == eav_success && !decoder_context->cancelled)
+        err = flush_decoder(decoder_context, encoder_context, decoder_context->video_stream_index, params, xctx->debug_frame_level);
+    aug_destroy(&decoder_context->augmentation);
 
     av_frame_free(&frame);
     av_frame_free(&filt_frame);
@@ -3217,10 +3252,13 @@ flush_decoder(
 
         if (response == AVERROR_EOF) {
             elv_log("GOT EOF url=%s, xc_type=%d, format=%s", p->url, p->xc_type, p->format);
-            continue; // PENDING(SSS) why continue and not break?
+            break;
         }
 
+        if (response < 0) { av_frame_free(&frame); av_frame_free(&filt_frame); return eav_receive_frame; }
         if (codec_context->codec_type == AVMEDIA_TYPE_VIDEO) {
+            ret = process_augmentation(decoder_context, encoder_context, p, frame, stream_index);
+            if (ret != eav_success) { av_frame_free(&frame); av_frame_free(&filt_frame); return ret; }
             fix_video_frame_color(decoder_context, frame);
         }
 
@@ -3859,6 +3897,19 @@ avpipe_xc(
         return rc;
     }
 
+    if (params->augmentation) {
+        int index = decoder_context->video_stream_index;
+        AVCodecContext *dc = index >= 0 ? decoder_context->codec_context[index] : NULL;
+        AVRational fps = dc ? av_guess_frame_rate(decoder_context->format_context, decoder_context->stream[index], NULL) : (AVRational){0,1};
+        const aug_config *c = params->augmentation;
+        if (!dc || params->bypass_transcoding || params->deinterlace || params->force_equal_fduration ||
+            is_live_source(decoder_context) || c->fps_num > INT32_MAX || c->fps_den > INT32_MAX ||
+            av_cmp_q(fps,(AVRational){c->fps_num,c->fps_den})) {
+            elv_err("Augmentation requires a progressive SDR live part and a matching metadata frame rate");
+            return eav_param;
+        }
+    }
+
     elv_channel_init(&xctx->vc, 10000, (free_elem_f) av_packet_free);
     elv_channel_init(&xctx->ac, 10000, (free_elem_f) av_packet_free);
 
@@ -4301,7 +4352,7 @@ xc_done:
     /*
      * Flush all frames, first flush decoder buffers, then encoder buffers by passing NULL frame.
      */
-    if (params->xc_type & xc_video && xctx->err != eav_write_frame)
+    if (!params->augmentation && params->xc_type & xc_video && xctx->err != eav_write_frame)
         flush_decoder(decoder_context, encoder_context, encoder_context->video_stream_index, params, debug_frame_level);
     if (params->xc_type & xc_audio && xctx->err != eav_write_frame) {
         for (int i=0; i<decoder_context->n_audio; i++)
@@ -5468,8 +5519,10 @@ avpipe_fini(
     /* Free filter graph resources */
     if (decoder_context && decoder_context->video_filter_graph)
         avfilter_graph_free(&decoder_context->video_filter_graph);
-    if (decoder_context)
+    if (decoder_context) {
         overlay_free_state(decoder_context);
+        aug_destroy(&decoder_context->augmentation);
+    }
     if (decoder_context && decoder_context->n_audio > 0) {
         for (int i=0; i<decoder_context->n_audio; i++)
             avfilter_graph_free(&decoder_context->audio_filter_graph[i]);

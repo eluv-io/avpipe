@@ -17,6 +17,12 @@
 #include <pthread.h>
 #include "elv_channel.h"
 
+/* Opaque augmentor types keep the installed public header self-contained. */
+typedef struct aug_config aug_config;
+typedef struct aug_metadata aug_metadata;
+typedef struct aug_stage aug_stage;
+typedef int (*aug_at_f)(uintptr_t, int64_t, aug_metadata *);
+
 #define MAX_STREAMS	        64
 #define MAX_MUX_IN_STREAM   (4*4096)        // Up to 4*4096 ABR segments
 
@@ -59,7 +65,8 @@ typedef enum avpipe_error_t {
     eav_pts_wrapped             = 24,   // PTS wrapped error
     eav_io_timeout              = 25,   // IO timeout
     eav_bad_handle              = 26,   // Bad handle
-    eav_overlay                 = 27    // Overlay event source failed or a slot update was rejected
+    eav_overlay                 = 27,   // Overlay event source failed or a slot update was rejected
+    eav_augmentation            = 28    // Augmentor setup, source or renderer failed
 } avpipe_error_t;
 
 typedef enum avpipe_buftype_t {
@@ -526,6 +533,7 @@ typedef struct pts_unwrapper_t {
  *      - codec_context[4] codec context for audio stream index 4
  */
 typedef struct coderctx_t {
+    aug_stage *augmentation;
     AVFormatContext     *format_context;                                /* Input format context or video output format context */
     AVFormatContext     *format_context2[MAX_STREAMS];                  /* Audio output format context, indexed by audio index */
     char                filename2[MAX_STREAMS][MAX_AVFILENAME_LEN];     /* Audio filename formats */
@@ -780,6 +788,9 @@ typedef struct xcparams_t {
     ov_params_t *overlay;                   // Burned-in graphics driven by timed events, NULL for none
     ev_at_f     event_at;                   // The job's event source, set by init_event_source(); NULL for none
     uintptr_t   event_source;
+    const aug_config *augmentation; // Borrowed from Go job handle, never freed by params
+    aug_at_f augment_at;
+    uintptr_t augment_source;
 } xcparams_t;
 
 #define MAX_CODEC_NAME  256

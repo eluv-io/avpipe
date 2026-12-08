@@ -184,6 +184,14 @@ overlay_apply(
     xcparams_t *params,
     AVFrame *frame);
 
+/**
+ * @brief   Signal EOF on both video and canvas sources before draining the overlay filter graph.
+ * @return  1 when a canvas source exists and closure was attempted; 0 otherwise.
+ */
+int
+overlay_close_sources(
+    coderctx_t *decoder_context);
+
 void
 overlay_free_state(
     coderctx_t *decoder_context);

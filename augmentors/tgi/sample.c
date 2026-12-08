@@ -1,9 +1,11 @@
+//go:build ignore
+
 /*
  * Augment a whole video with the SmartFeed Augmentor, in process, the way avpipe would:
  * libavformat/libavcodec decode, convert to I420 BT.709, sfa_augment, encode with libx264 and
  * mux to MP4. No ffmpeg executable and no pipes.
  *
- *   ./sample --video in.mov --metadata <dir> --output out.mp4
+ *   ./sfa_sample --video in.mov --metadata <dir> --output out.mp4
  *            --creative LeftTop=a.png --creative RightBottom=b.png ...
  *            [--start N] [--count N] [--crf 16] [--preset medium] [--cuda-device -1]
  *
@@ -25,6 +27,9 @@
  *   make                       # libsfa_node.so in this directory
  *   make SFA_LIB_DIR=<dir>     # or wherever libsfa_node.so is
  *
+ * The Go sample embeds tgi_sample_run() with a metadata callback instead of the
+ * directory provider. MADS and protobuf parsing remain in Go. See sample/README.md.
+ *
  * Exit status is 0 when the whole range was processed and no frame failed.
  */
 
@@ -41,23 +46,10 @@
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 
-#include "smartfeed_augmentor.h"
+#include "sample.h"
 
-#define MAX_CREATIVES 32
-
-typedef struct {
-    const char *video;
-    const char *metadata_dir;
-    const char *output;
-    const char *preset;
-    const char *crf;
-    int cuda_device;
-    int64_t start;
-    int64_t count; /* -1: to the end */
-    int n_creatives;
-    const char *creative_name[MAX_CREATIVES];
-    const char *creative_path[MAX_CREATIVES];
-} Options;
+#define MAX_CREATIVES TGI_SAMPLE_MAX_CREATIVES
+typedef tgi_sample_options Options;
 
 typedef struct {
     uint8_t *bgra;
@@ -68,6 +60,8 @@ typedef struct {
 typedef struct {
     const Options *opt;
     sfa_node *node;
+    const tgi_sample_provider *provider;
+    AVRational fps;
 
     /* Decode side */
     AVFormatContext *in;
@@ -110,6 +104,7 @@ static void on_log(int level, const char *message, void *user)
         fprintf(stderr, "[sfa %s] %s\n", names[level < 0 || level > 3 ? 1 : level], message);
 }
 
+#ifndef TGI_SAMPLE_EMBEDDED
 static void usage(const char *argv0)
 {
     fprintf(stderr,
@@ -170,6 +165,8 @@ static int parse_args(int argc, char **argv, Options *o)
         return -1;
     return 0;
 }
+
+#endif /* TGI_SAMPLE_EMBEDDED */
 
 /* Reads a whole file. Returns 0, or -1 if it cannot be opened or read. */
 static int read_file(const char *path, char **data, size_t *size)
@@ -299,11 +296,22 @@ done:
     return ret;
 }
 
+static int sample_cancelled(void *opaque)
+{
+    Sample *s = opaque;
+    return s->provider && s->provider->cancelled &&
+           s->provider->cancelled(s->provider->handle);
+}
+
 static int open_input(Sample *s)
 {
     const AVCodec *codec = NULL;
     int ret;
 
+    s->in = avformat_alloc_context();
+    if (!s->in)
+        return AVERROR(ENOMEM);
+    s->in->interrupt_callback = (AVIOInterruptCB){sample_cancelled, s};
     if ((ret = avformat_open_input(&s->in, s->opt->video, NULL, NULL)) < 0 ||
         (ret = avformat_find_stream_info(s->in, NULL)) < 0)
         return report_error("Open video", ret);
@@ -417,7 +425,7 @@ static int convert(Sample *s, const AVFrame *decoded)
     return ret == decoded->height ? 0 : report_error("Convert to I420", ret < 0 ? ret : AVERROR(EINVAL));
 }
 
-/* Pair the frame with N.json / N.raw and augment s->i420 in place. */
+/* Request exact-frame metadata from the provider (or legacy directory) and augment in place. */
 static int augment(Sample *s, int64_t index, const AVFrame *decoded)
 {
     char path[4096];
@@ -427,31 +435,47 @@ static int augment(Sample *s, int64_t index, const AVFrame *decoded)
     sfa_image image = {0};
     int ret = 0;
 
-    snprintf(path, sizeof(path), "%s/%" PRId64 ".json", s->opt->metadata_dir, index);
-    if (read_file(path, &json, &json_len) < 0) {
-        ++s->no_metadata;
-        return 0;
-    }
-    metadata.json = json;
-    metadata.json_len = (int32_t)json_len;
+    if (s->provider) {
+        int status = s->provider->metadata(s->provider->handle, index,
+                                          s->fps.num, s->fps.den, &metadata);
+        if (status < 0)
+            return AVERROR_EXTERNAL;
+        if (status == TGI_SAMPLE_MISSING || status == TGI_SAMPLE_ENDED) {
+            ++s->no_metadata;
+            return 0;
+        }
+        if (status != TGI_SAMPLE_READY || !metadata.json || metadata.json_len <= 0)
+            return AVERROR(EINVAL);
+        if (!metadata.mask)
+            ++s->no_mask;
+    } else {
+        snprintf(path, sizeof(path), "%s/%" PRId64 ".json", s->opt->metadata_dir, index);
+        if (read_file(path, &json, &json_len) < 0) {
+            ++s->no_metadata;
+            return 0;
+        }
+        metadata.json = json;
+        metadata.json_len = (int32_t)json_len;
 
-    snprintf(path, sizeof(path), "%s/%" PRId64 ".raw", s->opt->metadata_dir, index);
-    if (read_file(path, &mask, &mask_len) == 0) {
-        int w = json_int(json, json_len, "processingWidth");
-        int h = json_int(json, json_len, "processingHeight");
-        if (w > 0 && h > 0 && mask_len == (size_t)w * h) {
-            metadata.mask = (const uint8_t *)mask;
-            metadata.mask_stride = w;
-            metadata.mask_width = w;
-            metadata.mask_height = h;
+        snprintf(path, sizeof(path), "%s/%" PRId64 ".raw", s->opt->metadata_dir, index);
+        if (read_file(path, &mask, &mask_len) == 0) {
+            int w = json_int(json, json_len, "processingWidth");
+            int h = json_int(json, json_len, "processingHeight");
+            if (w > 0 && h > 0 && mask_len == (size_t)w * h) {
+                metadata.mask = (const uint8_t *)mask;
+                metadata.mask_stride = w;
+                metadata.mask_width = w;
+                metadata.mask_height = h;
+            } else {
+                fprintf(stderr, "frame %" PRId64 ": mask is %zu bytes for a %dx%d processing space; passing none\n",
+                        index, mask_len, w, h);
+                ++s->no_mask;
+            }
         } else {
-            fprintf(stderr, "frame %" PRId64 ": mask is %zu bytes for a %dx%d processing space; passing none\n",
-                    index, mask_len, w, h);
             ++s->no_mask;
         }
-    } else {
-        ++s->no_mask;
-    }
+
+    } /* directory provider */
 
     image.width = s->i420->width;
     image.height = s->i420->height;
@@ -486,6 +510,9 @@ static int process_frame(Sample *s, const AVFrame *decoded)
 {
     int64_t index = s->index++;
     int ret;
+
+    if (sample_cancelled(s))
+        return AVERROR_EXIT;
 
     if (index < s->opt->start || done_with_range(s))
         return 0;
@@ -523,9 +550,9 @@ static int receive_frames(Sample *s, AVFrame *frame)
     return report_error("Decode frame", ret);
 }
 
-int main(int argc, char **argv)
+int tgi_sample_run(const tgi_sample_options *options, const tgi_sample_provider *provider)
 {
-    Options opt = {0};
+    Options opt = *options;
     Sample s = {0};
     Picture pictures[MAX_CREATIVES] = {{0}};
     sfa_creative creatives[MAX_CREATIVES] = {{0}};
@@ -535,11 +562,8 @@ int main(int argc, char **argv)
     AVRational fps;
     int ret = 0, exit_code = 1;
 
-    if (parse_args(argc, argv, &opt) < 0) {
-        usage(argv[0]);
-        return 2;
-    }
     s.opt = &opt;
+    s.provider = provider;
     if (sfa_abi_version() != SFA_ABI_VERSION) {
         fprintf(stderr, "Augmentor ABI mismatch: header %u, library %u\n",
                 (unsigned)SFA_ABI_VERSION, sfa_abi_version());
@@ -568,6 +592,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "Cannot determine the frame rate of %s\n", opt.video);
         goto done;
     }
+    s.fps = fps;
     printf("input %dx%d %s @ %d/%d fps\n", s.dec->width, s.dec->height,
            av_get_pix_fmt_name(s.dec->pix_fmt), fps.num, fps.den);
     if (!(packet = av_packet_alloc()) || !(decoded = av_frame_alloc()) ||
@@ -655,7 +680,6 @@ done:
     sfa_destroy(s.node);
     for (int i = 0; i < opt.n_creatives; ++i) {
         av_freep(&pictures[i].bgra);
-        av_free((void *)opt.creative_name[i]);
     }
     sws_freeContext(s.to_i420);
     av_frame_free(&s.i420);
@@ -670,3 +694,19 @@ done:
     avformat_close_input(&s.in);
     return exit_code;
 }
+
+#ifndef TGI_SAMPLE_EMBEDDED
+int main(int argc, char **argv)
+{
+    Options options = {0};
+    int rc;
+    if (parse_args(argc, argv, &options) < 0) {
+        usage(argv[0]);
+        return 2;
+    }
+    rc = tgi_sample_run(&options, NULL);
+    for (int i = 0; i < options.n_creatives; ++i)
+        av_free((void *)options.creative_name[i]);
+    return rc;
+}
+#endif
