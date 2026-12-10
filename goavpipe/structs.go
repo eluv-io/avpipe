@@ -318,6 +318,7 @@ type XcParams struct {
 	AudioSegDurationTs     int64       `json:"audio_seg_duration_ts,omitempty"`
 	VideoSegDurationTs     int64       `json:"video_seg_duration_ts,omitempty"`
 	SegDuration            string      `json:"seg_duration,omitempty"`
+	SkipStartTs            int64       `json:"skip_start_ts,omitempty"`
 	StartFragmentIndex     int32       `json:"start_fragment_index,omitempty"`
 	ForceKeyInt            int32       `json:"force_keyint,omitempty"`
 	Ecodec                 string      `json:"ecodec,omitempty"`    // Video encoder
