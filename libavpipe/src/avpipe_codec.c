@@ -314,8 +314,8 @@ is_dovi_hdr10_compatible(
 }
 
 /*
- * Strip MAX CLL if the values are {0, 0}
- * Necessary to avoid NVENC crash issue 248
+ * Strip zero CLL/FALL before NVENC - both spcecific xc params and stream metadata.
+ * Necessary to avoid NVENC crash issue 248 and 260
  */
 void
 strip_disabled_nvenc_zero_cll(
@@ -326,8 +326,7 @@ strip_disabled_nvenc_zero_cll(
     const AVFrameSideData *sd;
 
     if (!ctx || !frame || !params || params->bypass_transcoding ||
-        !params->ecodec || strcmp(params->ecodec, "hevc_nvenc") != 0 ||
-        !params->max_cll || strcmp(params->max_cll, "0,0") != 0)
+        !params->ecodec || strcmp(params->ecodec, "hevc_nvenc") != 0)
         return;
 
     sd = av_frame_get_side_data(frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
