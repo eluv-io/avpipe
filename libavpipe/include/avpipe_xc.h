@@ -523,6 +523,7 @@ typedef struct xcparams_t {
     int64_t video_seg_duration_ts;  // In ts units. It is used for transcoding and producing video ABR/mez segments 
     char    *seg_duration;          // In sec units. It is used for transcoding and producing mp4 segments
     int     seg_duration_fr;
+    int64_t skip_start_ts;          // Part of the stream start to skip, already subtracted from start_pts (see output_start_pts())
     int     start_fragment_index;
     int     force_keyint;           // Force a key (IDR) frame at this interval
     int     force_equal_fduration;  // Force all frames to have equal frame duration 

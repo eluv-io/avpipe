@@ -346,7 +346,8 @@ func InitTranscode(cmdRoot *cobra.Command) error {
 	cmdTranscode.PersistentFlags().StringP("preset", "", "medium", "Encoding speed/quality preset. Software encoders accept ultrafast..veryslow; NVIDIA accepts p1..p7 and maps the software preset names to p1..p7.")
 	cmdTranscode.PersistentFlags().Int64P("start-time-ts", "", 0, "offset to start transcoding")
 	cmdTranscode.PersistentFlags().Int32P("stream-id", "", -1, "if it is valid it will be used to transcode elementary stream with that stream-id")
-	cmdTranscode.PersistentFlags().Int64P("start-pts", "", 0, "starting PTS for output.")
+	cmdTranscode.PersistentFlags().Int64P("start-pts", "", 0, "starting PTS for output. May be negative by as much as skip-start-ts.")
+	cmdTranscode.PersistentFlags().Int64P("skip-start-ts", "", 0, "part of the stream start to skip, already subtracted from start-pts. Shifts only the init segment of the first-segment job.")
 	cmdTranscode.PersistentFlags().Int32P("sample-rate", "", -1, "For aac output sample rate is set to input sample rate and this parameter is ignored.")
 	cmdTranscode.PersistentFlags().Int32P("start-segment", "", 1, "start segment number >= 1.")
 	cmdTranscode.PersistentFlags().Int32P("start-frag-index", "", 1, "start fragment index >= 1.")
@@ -598,8 +599,16 @@ func doTranscode(cmd *cobra.Command, args []string) error {
 	}
 
 	startPts, err := cmd.Flags().GetInt64("start-pts")
-	if err != nil || startPts < 0 {
-		return fmt.Errorf("start-pts is not valid, must be >=0")
+	if err != nil {
+		return fmt.Errorf("start-pts is not valid")
+	}
+
+	skipStartTs, err := cmd.Flags().GetInt64("skip-start-ts")
+	if err != nil || skipStartTs < 0 {
+		return fmt.Errorf("skip-start-ts is not valid, must be >=0")
+	}
+	if startPts+skipStartTs < 0 {
+		return fmt.Errorf("start-pts is not valid, must be >= -skip-start-ts")
 	}
 
 	sampleRate, err := cmd.Flags().GetInt32("sample-rate")
@@ -835,6 +844,7 @@ func doTranscode(cmd *cobra.Command, args []string) error {
 		Format:                 format,
 		StartTimeTs:            startTimeTs,
 		StartPts:               startPts,
+		SkipStartTs:            skipStartTs,
 		DurationTs:             durationTs,
 		StartSegmentStr:        startSegmentStr,
 		StartFragmentIndex:     startFragmentIndex,

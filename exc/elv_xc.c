@@ -1135,6 +1135,7 @@ usage(
         "\t-seekable :              (optional) Seekable stream. Default is 0, must be 0 or 1\n"
         "\t-seg-duration :          (mandatory if format is \"segment\") segment duration secs (positive integer). It is used for making mp4 segments.\n"
         "\t-skip-decoding :         (optional) If start-time-ts is set and skip-decoding enabled, then will skip until start-time-ts without decoding.\n"
+        "\t-skip-start-ts :         (optional) Part of the stream start to skip, already subtracted from start-pts. Default is 0\n"
         "\t-start-pts :             (optional) Starting PTS for output. Default is 0\n"
         "\t-start-frag-index :      (optional) Start fragment index of first segment. Default is 0\n"
         "\t-start-segment :         (optional) Start segment number >= 1, Default is 1\n"
@@ -1567,6 +1568,10 @@ main(
                     usage(argv[0], argv[i], EXIT_FAILURE);
                 }
                 p.seg_duration = strdup(argv[i+1]);
+            } else if (!strcmp(argv[i], "-skip-start-ts")) {
+                if (sscanf(argv[i+1], "%"PRId64, &p.skip_start_ts) != 1) {
+                    usage(argv[0], argv[i], EXIT_FAILURE);
+                }
             } else if (!strcmp(argv[i], "-start-pts")) {
                 if (sscanf(argv[i+1], "%"PRId64, &p.start_pts) != 1) {
                     usage(argv[0], argv[i], EXIT_FAILURE);

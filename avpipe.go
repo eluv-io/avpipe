@@ -873,6 +873,7 @@ func getCParams(params *goavpipe.XcParams) (*C.xcparams_t, error) {
 		audio_seg_duration_ts:     C.int64_t(params.AudioSegDurationTs),
 		video_seg_duration_ts:     C.int64_t(params.VideoSegDurationTs),
 		seg_duration:              C.CString(params.SegDuration),
+		skip_start_ts:             C.int64_t(params.SkipStartTs),
 		start_fragment_index:      C.int(params.StartFragmentIndex),
 		force_keyint:              C.int(params.ForceKeyInt),
 		ecodec:                    C.CString(params.Ecodec),

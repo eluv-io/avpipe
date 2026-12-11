@@ -2353,6 +2353,23 @@ should_skip_encoding(
  * It returns eav_success if encoding is successful and returns appropriate error
  * if error happens.
  */
+/*
+ * Offset added to the timestamps of output packets.
+ *
+ * With skip_start_ts the caller passes start_pts already reduced by the skip. Only the job that writes the
+ * first segment keeps the reduced value: the mp4 muxer starts that job's fragment times at zero and puts the
+ * negative start in the edit list of the init segment. Every other job gets the skip back, so its fragment
+ * times, which are absolute, are the same for any skip.
+ */
+static int64_t
+output_start_pts(
+    xcparams_t *params)
+{
+    if (params->skip_start_ts > 0 && params->start_segment_str && atoi(params->start_segment_str) > 1)
+        return params->start_pts + params->skip_start_ts;
+    return params->start_pts;
+}
+
 static int
 encode_frame(
     coderctx_t *decoder_context,
@@ -2548,8 +2565,8 @@ encode_frame(
             encoder_context->video_last_pts_encoded = output_packet->pts;
         }
 
-        output_packet->pts += params->start_pts;
-        output_packet->dts += params->start_pts;
+        output_packet->pts += output_start_pts(params);
+        output_packet->dts += output_start_pts(params);
 
         /* calculated_frame_duration uses muxer timebase and packets here use encoder timebase
          * These differ for small values when ffmpeg translates to >10,000 so translate expected 'gap'
@@ -2643,7 +2660,7 @@ encode_frame(
            output packet duration and pts/dts regardless of previous calculations */
         if (stream_index == decoder_context->video_stream_index &&
             params->video_frame_duration_ts > 0) {
-            output_packet->pts = output_packet->dts = params->start_pts + (encoder_context->video_frames_written - 1) * params->video_frame_duration_ts;
+            output_packet->pts = output_packet->dts = output_start_pts(params) + (encoder_context->video_frames_written - 1) * params->video_frame_duration_ts;
             output_packet->duration = params->video_frame_duration_ts;
             if (debug_frame_level)
                 elv_dbg("output_packet->pts=%"PRId64", frame_number=%d",
@@ -2715,8 +2732,8 @@ do_bypass(
         decoder_context->stream[packet->stream_index]->time_base,
         encoder_context->stream[packet->stream_index]->time_base);
 
-    packet->pts += p->start_pts;
-    packet->dts += p->start_pts;
+    packet->pts += output_start_pts(p);
+    packet->dts += output_start_pts(p);
 
     dump_packet(is_audio, "BYPASS ", packet, debug_frame_level);
 
@@ -4957,10 +4974,17 @@ check_params(
         params->xc_type = xc_all;
     }
 
-//     if (params->start_pts < 0) {
-//         elv_err("Start PTS can not be negative, url=%s", params->url);
-//         return eav_param;
-//     }
+    if (params->skip_start_ts < 0) {
+        elv_err("Skip start can not be negative, skip_start_ts=%"PRId64", url=%s", params->skip_start_ts, params->url);
+        return eav_param;
+    }
+
+    /* start_pts may be negative only by the skip it was reduced by */
+    if (params->start_pts + params->skip_start_ts < 0) {
+        elv_err("Start PTS can not be negative, start_pts=%"PRId64", skip_start_ts=%"PRId64", url=%s",
+            params->start_pts, params->skip_start_ts, params->url);
+        return eav_param;
+    }
 
     if (params->watermark_text != NULL && (strlen(params->watermark_text) > (WATERMARK_STRING_SZ-1))){
         elv_err("Watermark too large, url=%s, wm_text size=%d", params->url, (int) strlen(params->watermark_text));
@@ -5217,6 +5241,7 @@ log_params(
         "video_seg_duration_ts=%"PRId64" "
         "audio_seg_duration_ts=%"PRId64" "
         "seg_duration=%s "
+        "skip_start_ts=%"PRId64" "
         "start_fragment_index=%d "
         "force_keyint=%d "
         "force_equal_fduration=%d "
@@ -5273,7 +5298,7 @@ log_params(
         params->video_bitrate, params->audio_bitrate, params->sample_rate,
         params->crf_str, params->preset, params->rc_max_rate, params->rc_buffer_size,
         params->video_seg_duration_ts, params->audio_seg_duration_ts, params->seg_duration,
-        params->start_fragment_index, params->force_keyint, params->force_equal_fduration,
+        params->skip_start_ts, params->start_fragment_index, params->force_keyint, params->force_equal_fduration,
         params->ecodec, params->ecodec2, params->dcodec, params->dcodec2,
         params->gpu_index, params->enc_height, params->enc_width,
         params->crypt_iv, params->crypt_key, params->crypt_kid, params->crypt_key_url,
