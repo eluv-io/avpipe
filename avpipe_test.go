@@ -3534,6 +3534,28 @@ func TestExtractImagesBypassFails(t *testing.T) {
 	assert.Zero(t, len(files), "files written")
 }
 
+// TestExtractImagesFadeFails checks that avpipe rejects image extraction with a
+// fade, before writing any output.
+func TestExtractImagesFadeFails(t *testing.T) {
+	url := videoBigBuckBunnyPath
+	checkFileExists(t, url)
+	outPath := path.Join(baseOutPath, fn())
+	boilerplate(t, outPath, url)
+
+	params := extractImagesParams(url, []int64{1980, 2980})
+	params.Fade = "in"
+	handle, err := avpipe.XcInit(params)
+	if err == nil {
+		err = avpipe.XcRun(handle)
+		_ = avpipe.XcFini(handle)
+	}
+	assert.Error(t, err)
+
+	files, err := os.ReadDir(outPath)
+	failNowOnError(t, err)
+	assert.Zero(t, len(files), "files written")
+}
+
 // Should exit after extracting the first frame
 func TestExtractImagesListFast(t *testing.T) {
 	url := videoBigBuckBunnyPath

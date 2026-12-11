@@ -5223,6 +5223,20 @@ check_params(
     }
 
     /*
+     * Fade isn't supported with image extraction:
+     * - The Dolby Vision image path replaces the whole filter chain with
+     *   libplacebo, so the fade would be dropped.
+     * - The fade filter selects frames by their position in the filter's input
+     *   (fade s=/n=, blend N). That only matches the video while every decoded
+     *   frame goes through the filter, which image extraction need not do.
+     *   A time-based fade (fade st=/d=, blend T) wouldn't have this limit.
+     */
+    if (params->fade && *params->fade != '\0' && is_image_extraction(params)) {
+        elv_err("Incompatible params - fade not supported with image extraction, url=%s", params->url);
+        return eav_param;
+    }
+
+    /*
      * get_filter_str() has mutually-exclusive branches: deinterlace, rotate and
      * watermark each emit their own filter chain and return early, while the
      * vertical crop and fade filters are only emitted from the final else branch.
