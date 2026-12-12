@@ -3669,13 +3669,86 @@ cleanup:
     return ret;
 }
 
+/*
+ * Tone-mapping curve for Dolby Vision images rendered by libplacebo.
+ * bt.2446a lifts mid-tones, which keeps small storyboard thumbnails readable;
+ * "auto" (libplacebo's spline) preserves the grade more closely but leaves dark
+ * scenes dark.
+ */
+#define DOVI_IMAGE_TONEMAPPING "bt.2446a"
+
+/*
+ * Returns 1 if an image-extraction job needs the Dolby Vision RPU applied to
+ * get correct colours: the base layer is IPT-C2 (DV profiles 5 and 20, no
+ * compatible signal), which swscale cannot convert.
+ */
 static int
-get_filter_str(
+needs_dovi_render(
+    const coderctx_t *decoder_context,
+    const xcparams_t *params)
+{
+    return is_image_extraction(params) &&
+        decoder_context->video_colorspace == AVCOL_SPC_IPT_C2;
+}
+
+/*
+ * Builds the filter that renders a Dolby Vision IPT-C2 frame to an SDR BT.709
+ * image: libplacebo applies the RPU, tone-maps and scales to the output size
+ * in one pass, and outputs the encoder's pixel format directly.
+ *
+ * The YCbCr matrix is BT.601 (bt470bg) because JPEG (JFIF) decoders assume it;
+ * a BT.709 matrix shifts hues slightly when decoded. Primaries and transfer
+ * stay BT.709.
+ *
+ * libplacebo needs FFmpeg built with --enable-libplacebo and a Vulkan driver
+ * at run time. Without them the job fails and writes no images.
+ */
+static int
+get_dovi_image_filter_str(
     char **filter_str,
     coderctx_t *encoder_context,
     xcparams_t *params)
 {
+    AVCodecContext *enc = encoder_context->codec_context[encoder_context->video_stream_index];
+
+    if (!avfilter_get_by_name("libplacebo")) {
+        elv_err("Dolby Vision IPT-C2 image extraction needs FFmpeg built with libplacebo, url=%s",
+            params->url);
+        return eav_filter_string_init;
+    }
+
+    if (params->rotate > 0 || params->deinterlace != dif_none || params->vertical ||
+        (params->watermark_text && *params->watermark_text != '\0') ||
+        (params->watermark_timecode && *params->watermark_timecode != '\0') ||
+        (params->watermark_overlay && params->watermark_overlay[0] != '\0')) {
+        elv_err("Dolby Vision IPT-C2 image extraction does not support rotate, deinterlace, vertical or watermark, url=%s",
+            params->url);
+        return eav_param;
+    }
+
+    *filter_str = (char *) calloc(FILTER_STRING_SZ, 1);
+    if (!*filter_str)
+        return eav_mem_alloc;
+    snprintf(*filter_str, FILTER_STRING_SZ,
+        "libplacebo=apply_dolbyvision=1:tonemapping=%s"
+        ":colorspace=bt470bg:color_primaries=bt709:color_trc=bt709:range=pc"
+        ":w=%d:h=%d:format=%s",
+        DOVI_IMAGE_TONEMAPPING, enc->width, enc->height, av_get_pix_fmt_name(enc->pix_fmt));
+    elv_log("Dolby Vision IPT-C2 image extraction, filter=%s, url=%s", *filter_str, params->url);
+    return eav_success;
+}
+
+static int
+get_filter_str(
+    char **filter_str,
+    coderctx_t *decoder_context,
+    coderctx_t *encoder_context,
+    xcparams_t *params)
+{
     *filter_str = NULL;
+
+    if (needs_dovi_render(decoder_context, params))
+        return get_dovi_image_filter_str(filter_str, encoder_context, params);
 
     // Validate filter compatibility
     // Note these filters can theoretically be made to work together but not a real use case
@@ -3953,7 +4026,7 @@ avpipe_xc(
 
     if (!params->bypass_transcoding &&
         (params->xc_type & xc_video)) {
-        if ((rc = get_filter_str(&filter_str, encoder_context, params)) != eav_success) {
+        if ((rc = get_filter_str(&filter_str, decoder_context, encoder_context, params)) != eav_success) {
             goto xc_done;
         }
 

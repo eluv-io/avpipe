@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"math"
 	"math/big"
 	"os"
@@ -3416,10 +3418,44 @@ func extractedJPEGPts(t *testing.T, outPath string) []int64 {
 	return pts
 }
 
-// TestDOVI20_MVHEVC_ExtractImagesFails documents that Dolby Vision profile 20
-// (IPT-C2 base layer, no compatible signal) cannot be converted to JPEG without
-// applying the RPU, and that extraction fails instead of writing junk images.
-func TestDOVI20_MVHEVC_ExtractImagesFails(t *testing.T) {
+// TestDOVI20_MVHEVC_ExtractImages checks that Dolby Vision profile 20 (IPT-C2
+// base layer, no compatible signal) is rendered to JPEG with the RPU applied,
+// through FFmpeg's libplacebo filter, by comparing a frame with a reference
+// thumbnail. Without the RPU the colours are far off (about 21 dB PSNR against
+// the reference, versus 42 dB with it).
+//
+// libplacebo needs a Vulkan driver at run time: Mesa lavapipe or NVIDIA on
+// Linux, MoltenVK on macOS (set VK_DRIVER_FILES to its ICD file).
+func TestDOVI20_MVHEVC_ExtractImages(t *testing.T) {
+	if !avpipe.HasFilter("libplacebo") {
+		t.Skip("FFmpeg built without libplacebo")
+	}
+	url := "./media/3d_test_reel_2024_dovi_mvhevc.mp4"
+	checkFileExists(t, url)
+	outPath := path.Join(baseOutPath, fn())
+	boilerplate(t, outPath, url)
+
+	params := extractImagesParams(url, []int64{0, 10, 100})
+	params.VideoLayout = int32(goavpipe.VideoLayoutMVHEVC)
+	params.EncWidth, params.EncHeight = 320, 180 // the reference thumbnail's size, even with -fast=false
+	handle, err := avpipe.XcInit(params)
+	failNowOnError(t, err)
+	err = avpipe.XcRun(handle)
+	_ = avpipe.XcFini(handle)
+	require.NoError(t, err, "libplacebo needs a Vulkan driver; on macOS set VK_DRIVER_FILES to MoltenVK's ICD")
+
+	assert.Equal(t, []int64{0, 10, 100}, extractedJPEGPts(t, outPath))
+	psnr := jpegPSNR(t, path.Join(outPath, "100.jpeg"), "testdata/dovi20_mvhevc_pts100.jpeg")
+	assert.Greater(t, psnr, 30.0, "PSNR against the reference thumbnail, in dB")
+}
+
+// TestDOVI20_MVHEVC_ExtractImagesFailsWithoutLibplacebo checks that, when
+// FFmpeg has no libplacebo filter, Dolby Vision profile 20 image extraction
+// fails instead of writing images with wrong colours.
+func TestDOVI20_MVHEVC_ExtractImagesFailsWithoutLibplacebo(t *testing.T) {
+	if avpipe.HasFilter("libplacebo") {
+		t.Skip("FFmpeg built with libplacebo")
+	}
 	url := "./media/3d_test_reel_2024_dovi_mvhevc.mp4"
 	checkFileExists(t, url)
 	outPath := path.Join(baseOutPath, fn())
@@ -3436,6 +3472,43 @@ func TestDOVI20_MVHEVC_ExtractImagesFails(t *testing.T) {
 	files, err := os.ReadDir(outPath)
 	failNowOnError(t, err)
 	assert.Zero(t, len(files), "files written")
+}
+
+// jpegPSNR returns the PSNR in dB between two JPEGs of the same size, over the
+// RGB channels.
+func jpegPSNR(t *testing.T, pathA, pathB string) float64 {
+	decode := func(p string) image.Image {
+		f, err := os.Open(p)
+		failNowOnError(t, err)
+		defer f.Close()
+		img, err := jpeg.Decode(f)
+		failNowOnError(t, err)
+		return img
+	}
+	a, b := decode(pathA), decode(pathB)
+	require.Equal(t, a.Bounds(), b.Bounds(), "image sizes")
+
+	var sum float64
+	var n int
+	for y := a.Bounds().Min.Y; y < a.Bounds().Max.Y; y++ {
+		for x := a.Bounds().Min.X; x < a.Bounds().Max.X; x++ {
+			ar, ag, ab, _ := a.At(x, y).RGBA()
+			br, bg, bb, _ := b.At(x, y).RGBA()
+			for _, d := range []float64{
+				float64(ar>>8) - float64(br>>8),
+				float64(ag>>8) - float64(bg>>8),
+				float64(ab>>8) - float64(bb>>8),
+			} {
+				sum += d * d
+				n++
+			}
+		}
+	}
+	mse := sum / float64(n)
+	if mse == 0 {
+		return math.Inf(1)
+	}
+	return 10 * math.Log10(255*255/mse)
 }
 
 // TestExtractImagesBypassFails checks that avpipe rejects image extraction with
