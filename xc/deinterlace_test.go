@@ -15,17 +15,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The interlaced test inputs are generated with ffmpeg: a lavfi source with
-// interlace=scan=tff (or bff), encoded as interlaced MPEG-2 (+ilme+ildct). The
-// interlace filter already flags each frame as interlaced with that field order,
-// and the encoder takes the field order from those flags. So the
-// "-vf setfield=tff" (or bff) passed alongside is redundant. It's kept to state
-// the field order explicitly, so the input stays correct if the interlace step
-// is removed from the lavfi graph. It replaces ffmpeg's "-top" option, which was
-// deprecated in favour of setfield and is rejected by FFmpeg 9.1.
+// Interlaced inputs are a lavfi source passed through interlace=scan=tff|bff and
+// encoded as interlaced MPEG-2 (+ilme+ildct). The interlace filter already flags
+// the field order the encoder uses; "-vf setfield=tff|bff" restates it so the
+// encoder still gets it if the interlace step is removed.
 
-// Replay generated TS through custom I/O with a UDP URL to exercise live ingest timing
-// and GAP compensation deterministically, without loss, timeouts or imperfactions.
+// deinterlaceInput serves the generated TS file whatever the URL. Paired with a
+// udp:// URL and BypassLibavReader, it drives avpipe's live UDP path (live timing
+// and GAP compensation) from a local file, so live runs are deterministic: no
+// packet loss, timeouts or jitter.
 type deinterlaceInput struct{ source string }
 
 func (i deinterlaceInput) Open(fd int64, _ string) (goavpipe.InputHandler, error) {
