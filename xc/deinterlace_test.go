@@ -15,8 +15,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Replay generated TS through custom I/O with a UDP URL to exercise live ingest timing
-// and GAP compensation deterministically, without loss, timeouts or imperfactions.
+// Interlaced inputs are a lavfi source passed through interlace=scan=tff|bff and
+// encoded as interlaced MPEG-2 (+ilme+ildct). The interlace filter already flags
+// the field order the encoder uses; "-vf setfield=tff|bff" restates it so the
+// encoder still gets it if the interlace step is removed.
+
+// deinterlaceInput serves the generated TS file whatever the URL. Paired with a
+// udp:// URL and BypassLibavReader, it drives avpipe's live UDP path (live timing
+// and GAP compensation) from a local file, so live runs are deterministic: no
+// packet loss, timeouts or jitter.
 type deinterlaceInput struct{ source string }
 
 func (i deinterlaceInput) Open(fd int64, _ string) (goavpipe.InputHandler, error) {
@@ -42,11 +49,7 @@ func TestDeinterlaceInputValidation(t *testing.T) {
 		}
 		args = append(args, "-i", filter, "-frames:v", "8", "-c:v", "mpeg2video", "-bf", "0")
 		if scan != "progressive" {
-			top := "1"
-			if scan == "bff" {
-				top = "0"
-			}
-			args = append(args, "-flags", "+ilme+ildct", "-top", top)
+			args = append(args, "-flags", "+ilme+ildct", "-vf", "setfield="+scan)
 		}
 		output, err := exec.Command(ffmpeg, append(args, "-f", "mpegts", source)...).CombinedOutput()
 		require.NoError(t, err, "%s", output)
@@ -119,7 +122,7 @@ func TestDeinterlaceMez(t *testing.T) {
 							filter += fmt.Sprintf(",setpts=PTS+if(gte(N\\,65)\\,4\\,0)*%d/%d/TB", 2*rate.duration, rate.timescale)
 						}
 						cmd := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", filter,
-							"-frames:v", fmt.Sprint(inputFrames), "-c:v", "mpeg2video", "-flags", "+ilme+ildct", "-top", "1",
+							"-frames:v", fmt.Sprint(inputFrames), "-c:v", "mpeg2video", "-flags", "+ilme+ildct", "-vf", "setfield=tff",
 							"-g", "12", "-bf", "0", "-fps_mode", "passthrough", "-f", "mpegts", source)
 						output, err := cmd.CombinedOutput()
 						require.NoError(t, err, "%s", output)
@@ -227,7 +230,7 @@ func TestVideoSegmentGOPAlignment(t *testing.T) {
 	source := filepath.Join(dir, "input.ts")
 	output, err := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
 		"-i", "testsrc2=size=320x180:rate=60000/1001,interlace=scan=tff", "-frames:v", "30",
-		"-c:v", "mpeg2video", "-flags", "+ilme+ildct", "-top", "1", "-bf", "0", "-f", "mpegts", source).CombinedOutput()
+		"-c:v", "mpeg2video", "-flags", "+ilme+ildct", "-vf", "setfield=tff", "-bf", "0", "-f", "mpegts", source).CombinedOutput()
 	require.NoError(t, err, "%s", output)
 	previousInput, previousOutput := goavpipe.GetGlobalInputOpener(), goavpipe.GetGlobalOutputOpener()
 	t.Cleanup(func() { goavpipe.InitIOHandler(previousInput, previousOutput) })
@@ -278,7 +281,7 @@ func TestVideoEncoderTimebase(t *testing.T) {
 		source := filepath.Join(dir, fmt.Sprintf("input-%s.ts", map[string]string{"50": "25i", "60000/1001": "2997i"}[rate]))
 		output, err := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
 			"-i", "testsrc2=size=320x180:rate="+rate+",interlace=scan=tff", "-frames:v", "30",
-			"-c:v", "mpeg2video", "-flags", "+ilme+ildct", "-top", "1", "-bf", "0", "-f", "mpegts", source).CombinedOutput()
+			"-c:v", "mpeg2video", "-flags", "+ilme+ildct", "-vf", "setfield=tff", "-bf", "0", "-f", "mpegts", source).CombinedOutput()
 		require.NoError(t, err, "%s", output)
 	}
 	for _, tc := range []struct {
