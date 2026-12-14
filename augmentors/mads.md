@@ -105,7 +105,7 @@ does not wrap for about 584 years.
 The producer's origin and frame rate are carried in the TGI program data. The
 producer's timeline is not the media's PTS timeline; the application establishes
 the mapping between the two, for example with one known pair of frame offset and
-PTS. The program data can carry such an anchor (see the protobuf schema).
+PTS. The host supplies this anchor separately; it is not part of the TGI payload.
 
 At 59.94 fps (`60000/1001`), one frame lasts 16,683,333.33 ns. The TGI field
 `frameHash.offset` is the same timeline in milliseconds, so
@@ -120,11 +120,10 @@ boundaries. No nanosecond conversion is needed to identify a frame.
 
 The producer's rational frame rate remains required in TGI program data for
 pacing and association with media time. For a frame number `n`, its nanosecond
-position is `round(n * den * 1,000,000,000 / num)` when needed. A `PtsAnchor` still
-expresses its producer position in nanoseconds (`time_ns`) in either wire mode.
+position is `round(n * den * 1,000,000,000 / num)` when needed. Media PTS anchors
+are supplied separately by the host application, not inside the TGI payload.
 
-Choose one Time Spec for the entire stream. Older receivers that only implement
-`frame_offset` must be updated before consuming `frame_number` (code `0x04`).
+Choose one Time Spec for the entire stream.
 
 ## Length and payload
 
@@ -166,13 +165,16 @@ PDU type selects the message, so the payload carries no extra type tag:
 
 | PDU type | Message | Content |
 | --- | --- | --- |
-| Program data | `Program` | Producer and schema version, processing and source formats, frame rate and origin of the time field, optional PTS anchor, placement names. |
-| Frame data | `Frame` | TGI's per-frame JSON document, unchanged, plus the occlusion mask and a few typed copies of JSON fields. |
+| Program data | `Program` | Producer and schema version, processing and source formats, frame rate and origin of the time field. |
+| Frame data | `Frame` | TGI's per-frame JSON document, unchanged, plus mask regions and informational UTC/timecode. `isLive` and `hasMask` remain only in the JSON. |
 | Change data | none | Not used in schema version 1. Receivers skip it. |
 
 The producer sends program data first, and again whenever a receiver may join
 the stream (for example on reconnect). Receivers ignore frame data received
 before the first program data.
+
+An empty mask-region list means no mask. An all-black mask requires an explicit
+zero-valued region.
 
 The mask is sent as one or more rectangles cropped from the full processing-size
 mask (for example 1280×720) and compressed with zlib. Pixels outside every
@@ -225,21 +227,27 @@ Type  Spec  Time                     Length       Payload
 02    01    00 00 00 00 00 01 5F 90  00 00 00 02  BE EF
 ```
 
-TGI program data sent just before the frame below, so its Time is that frame's
-Time. It is followed by an encoded `Program` message of 150 bytes (processing
-and source formats, 59.94 time rate, origin, and eight placement names):
+The standalone provider's regenerated `testdata/example.mads` illustrates the
+TGI payloads. Program data announces a 4×4 processing space at 30 fps;
+its encoded `Program` payload is 33 bytes:
 
 ```text
 Type  Spec  Time                     Length       Payload
-01    03    00 00 00 37 E1 7F 8A 35  00 00 00 96  <Program, 150 bytes>
+01    03    00 00 00 00 00 00 00 00  00 00 00 21  <Program, 33 bytes>
 ```
 
-TGI frame data for the sample clip's `Metadata/723.json`. Its
-`frameHash.offset` is 240006.43333 ms, which is producer frame 14,386, so Time
-is 240,006,433,333 ns. The encoded `Frame` is 7,522 bytes: the 1,419-byte JSON
-document plus two zlib-compressed mask regions, one per placement:
+Frame zero contains the unchanged 323-byte JSON document and one zlib-compressed
+mask region. The encoded `Frame` payload is 366 bytes:
 
 ```text
 Type  Spec  Time                     Length       Payload
-02    03    00 00 00 37 E1 7F 8A 35  00 00 1D 62  <Frame, 7,522 bytes>
+02    03    00 00 00 00 00 00 00 00  00 00 01 6E  <Frame, 366 bytes>
+```
+
+Frame one has no mask regions. Its Time is independently rounded to
+33,333,333 ns, and its encoded `Frame` payload is 157 bytes:
+
+```text
+Type  Spec  Time                     Length       Payload
+02    03    00 00 00 00 01 FC A0 55  00 00 00 9D  <Frame, 157 bytes>
 ```

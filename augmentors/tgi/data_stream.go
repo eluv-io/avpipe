@@ -23,7 +23,6 @@ type (
 	Rational     = tgiv1.Rational
 	Size         = tgiv1.Size
 	SourceFormat = tgiv1.SourceFormat
-	PtsAnchor    = tgiv1.PtsAnchor
 	MaskRegion   = tgiv1.MaskRegion
 	MaskEncoding = tgiv1.MaskEncoding
 )
@@ -38,7 +37,7 @@ const (
 
 // Record contains either Program or Frame. FrameNumber is meaningful only for
 // Frame records. Mask is the reconstructed GRAY8 processing-size mask, or nil
-// when HasMask is false. Time is the raw header value in TimeSpec units, not
+// when no mask regions are supplied. Time is the raw header value in TimeSpec units, not
 // necessarily nanoseconds. Every record owns its returned buffers.
 type Record struct {
 	TimeSpec    augmentors.TimeSpec
@@ -238,8 +237,9 @@ func NewMaskRegion(x, y, width, height uint32, pixels []byte, encoding MaskEncod
 }
 
 // DecodeMask starts with black and copies regions in order; later overlapping
-// regions win. White draws and black occludes. Malformed regions and excessive
-// decompressed data fail before the mask is returned.
+// regions win. No regions means no mask; an explicit zero-valued region
+// represents an all-black mask. White draws and black occludes. Malformed regions
+// and excessive decompressed data fail before the mask is returned.
 func DecodeMask(program *Program, frame *Frame) ([]byte, error) {
 	if program == nil || frame == nil {
 		return nil, fmt.Errorf("tgi: program and frame are required")
@@ -248,10 +248,7 @@ func DecodeMask(program *Program, frame *Frame) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !frame.HasMask {
-		if len(frame.Mask) != 0 {
-			return nil, fmt.Errorf("tgi: regions supplied with has_mask=false")
-		}
+	if len(frame.Mask) == 0 {
 		return nil, nil
 	}
 	mask := make([]byte, n)

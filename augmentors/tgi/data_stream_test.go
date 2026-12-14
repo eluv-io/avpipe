@@ -44,10 +44,10 @@ func TestFrameNumberStream(t *testing.T) {
 	}
 }
 
-func TestProtobufWireCompatibility(t *testing.T) {
-	// Field numbers and wire values from mads_tgi.proto, independently of the
-	// stream writer. Future unknown fields must survive protobuf round trips.
-	wire, _ := hex.DecodeString("1801220408041003320708e0d40310e907a00607")
+func TestProgramWireFormat(t *testing.T) {
+	// Check the field numbers declared in mads_tgi.proto independently of
+	// the stream writer.
+	wire, _ := hex.DecodeString("1801220408041003320708e0d40310e907")
 	program := new(Program)
 	if err := proto.Unmarshal(wire, program); err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestStreamRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			f := &Frame{Document: []byte("{\n  \"isLive\": true\n}"), IsLive: true, HasMask: true, Mask: []*MaskRegion{region}}
+			f := &Frame{Document: []byte("{\n  \"isLive\": true\n}"), Mask: []*MaskRegion{region}}
 			if err := w.WriteFrame(0, f); err != nil {
 				t.Fatal(err)
 			}
@@ -110,19 +110,18 @@ func TestMaskValidationAndOverlap(t *testing.T) {
 	p := testProgram()
 	a, _ := NewMaskRegion(0, 0, 2, 1, []byte{255, 255}, MaskRaw)
 	b, _ := NewMaskRegion(1, 0, 1, 1, []byte{12}, MaskZlib)
-	f := &Frame{HasMask: true, Mask: []*MaskRegion{a, b}}
+	f := &Frame{Mask: []*MaskRegion{a, b}}
 	m, err := DecodeMask(p, f)
 	if err != nil || m[0] != 255 || m[1] != 12 || m[2] != 0 {
 		t.Fatalf("%v: %v", m, err)
 	}
 	bad := []*Frame{
-		{Mask: []*MaskRegion{a}},
-		{HasMask: true, Mask: []*MaskRegion{nil}},
-		{HasMask: true, Mask: []*MaskRegion{{Width: 5, Height: 1, Encoding: MaskRaw, Data: make([]byte, 5)}}},
-		{HasMask: true, Mask: []*MaskRegion{{X: ^uint32(0), Width: 2, Height: 1, Encoding: MaskRaw, Data: []byte{1, 2}}}},
-		{HasMask: true, Mask: []*MaskRegion{{Width: 1, Height: 1, Encoding: MaskRaw, Data: []byte{1, 2}}}},
-		{HasMask: true, Mask: []*MaskRegion{{Width: 1, Height: 1, Encoding: MaskZlib, Data: []byte("bad")}}},
-		{HasMask: true, Mask: []*MaskRegion{{Width: 1, Height: 1, Encoding: 3}}},
+		{Mask: []*MaskRegion{nil}},
+		{Mask: []*MaskRegion{{Width: 5, Height: 1, Encoding: MaskRaw, Data: make([]byte, 5)}}},
+		{Mask: []*MaskRegion{{X: ^uint32(0), Width: 2, Height: 1, Encoding: MaskRaw, Data: []byte{1, 2}}}},
+		{Mask: []*MaskRegion{{Width: 1, Height: 1, Encoding: MaskRaw, Data: []byte{1, 2}}}},
+		{Mask: []*MaskRegion{{Width: 1, Height: 1, Encoding: MaskZlib, Data: []byte("bad")}}},
+		{Mask: []*MaskRegion{{Width: 1, Height: 1, Encoding: 3}}},
 	}
 	for i, f := range bad {
 		if _, err := DecodeMask(p, f); err == nil {
@@ -132,17 +131,17 @@ func TestMaskValidationAndOverlap(t *testing.T) {
 	// Limit output to the declared region, verify checksums, and reject trailing data.
 	region, _ := NewMaskRegion(0, 0, 2, 1, []byte{1, 2}, MaskZlib)
 	region.Width = 1
-	if _, err := DecodeMask(p, &Frame{HasMask: true, Mask: []*MaskRegion{region}}); err == nil {
+	if _, err := DecodeMask(p, &Frame{Mask: []*MaskRegion{region}}); err == nil {
 		t.Fatal("accepted excessive output")
 	}
 	region.Width = 2
 	region.Data[len(region.Data)-1] ^= 1
-	if _, err := DecodeMask(p, &Frame{HasMask: true, Mask: []*MaskRegion{region}}); err == nil {
+	if _, err := DecodeMask(p, &Frame{Mask: []*MaskRegion{region}}); err == nil {
 		t.Fatal("accepted bad checksum")
 	}
 	region, _ = NewMaskRegion(0, 0, 1, 1, []byte{1}, MaskZlib)
 	region.Data = append(region.Data, 0)
-	if _, err := DecodeMask(p, &Frame{HasMask: true, Mask: []*MaskRegion{region}}); err == nil {
+	if _, err := DecodeMask(p, &Frame{Mask: []*MaskRegion{region}}); err == nil {
 		t.Fatal("accepted trailing compressed data")
 	}
 }
@@ -204,5 +203,38 @@ func TestProgramValidationAndCopy(t *testing.T) {
 	got, err := r.Read()
 	if err != nil || got.Time != 16683333 {
 		t.Fatalf("%+v: %v", got, err)
+	}
+}
+
+func TestFrameWireFormat(t *testing.T) {
+	// document=1, mask=2, utc_ms=3, timecode=4, independently of the writer.
+	wire, _ := hex.DecodeString("0a027b7d120e080110021802200128013202ff001807220174")
+	frame := new(Frame)
+	if err := proto.Unmarshal(wire, frame); err != nil {
+		t.Fatal(err)
+	}
+	if string(frame.Document) != "{}" || len(frame.Mask) != 1 || frame.Mask[0].Width != 2 || frame.UtcMs != 7 || frame.Timecode != "t" {
+		t.Fatalf("decoded %v", frame)
+	}
+	encoded, err := proto.Marshal(frame)
+	if err != nil || !bytes.Equal(encoded, wire) {
+		t.Fatalf("wire = %x: %v", encoded, err)
+	}
+}
+
+func TestEmptyAndBlackMasks(t *testing.T) {
+	p := testProgram()
+	// JSON remains opaque: only the region list determines the transport mask.
+	mask, err := DecodeMask(p, &Frame{Document: []byte(`{"hasMask":true}`)})
+	if err != nil || mask != nil {
+		t.Fatalf("empty mask: %v %v", mask, err)
+	}
+	region, err := NewMaskRegion(0, 0, 1, 1, []byte{0}, MaskZlib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mask, err = DecodeMask(p, &Frame{Mask: []*MaskRegion{region}})
+	if err != nil || len(mask) != 12 || !bytes.Equal(mask, make([]byte, 12)) {
+		t.Fatalf("black mask: %v %v", mask, err)
 	}
 }

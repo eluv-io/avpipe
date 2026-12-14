@@ -6,9 +6,6 @@
 //   Program data (0x01)     -> Program
 //   Frame data (0x02)       -> Frame
 //   Change data (0x03)      -> not used in schema version 1; receivers skip it
-//
-// Compatibility: fields are only ever added. Receivers ignore unknown fields.
-// Field numbers are never reused.
 
 syntax = "proto3";
 
@@ -32,13 +29,6 @@ message SourceFormat {
   Size size = 1;         // e.g. 1920x1080
   Rational fps = 2;      // e.g. 60000/1001
   bool interlaced = 3;
-}
-
-// Pairs one frame-offset time with a media PTS, so the receiver can map
-// the producer's timeline onto the media timeline.
-message PtsAnchor {
-  uint64 time_ns = 1;    // MADS Time (frame offset, ns) of the anchor frame
-  uint64 pts_90k = 2;    // Unwrapped 90 kHz PTS of the same frame
 }
 
 // Sent as MADS program data, first and again whenever a receiver may join
@@ -65,13 +55,6 @@ message Program {
   // Wall-clock time (Unix epoch, ms) at Time = 0, i.e. at the producer's
   // origin. Informational; not used to match frames.
   int64 origin_utc_ms = 7;
-  // Optional mapping onto the media's PTS timeline, if the producer knows it.
-  PtsAnchor pts_anchor = 8;
-
-  // Every placement name the producer may send (TGI placeholder "name",
-  // e.g. "LeftTop", "MidBottomLeft"). Lets the receiver check its configured
-  // creatives before the first frame.
-  repeated string placement_names = 9;
 }
 
 enum MaskEncoding {
@@ -104,11 +87,6 @@ message Frame {
   // unchanged to sfa_augment. Receivers need not parse it.
   bytes document = 1;
 
-  // Typed copies of document fields, so receivers can decide what to do
-  // without parsing the JSON. Must agree with the document.
-  bool is_live = 2;      // "isLive"
-  bool has_mask = 3;     // "hasMask"
-
   // The occlusion mask. The receiver builds a processing_size GRAY8 buffer
   // filled with 0, then copies each region into it in order (later regions
   // overwrite earlier ones where they overlap). Regions must lie inside
@@ -119,12 +97,13 @@ message Frame {
   // placements, so pixels outside every region do not matter. A producer
   // with a full-frame mask may send it as one region covering the frame.
   //
-  // Empty when has_mask is false; the receiver then passes no mask and
-  // the library draws nothing on that frame.
-  repeated MaskRegion mask = 4;
+  // An empty list means no mask; the receiver passes no mask to the library.
+  // To send an all-black mask, include an explicit region containing zeros.
+  // isLive and hasMask remain inside document; they are not separate fields.
+  repeated MaskRegion mask = 2;
 
   // Informational copies for logging and drift checks. Not used to match
   // frames: the MADS Time field does that (offset ns or zero-based frame number).
-  int64 utc_ms = 5;      // "UTC-msec": wall-clock processing time
-  string timecode = 6;   // "timecode": producer timecode, 59.94 drop-frame
+  int64 utc_ms = 3;      // "UTC-msec": wall-clock processing time
+  string timecode = 4;   // "timecode": producer timecode, 59.94 drop-frame
 }
