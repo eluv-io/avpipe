@@ -3940,6 +3940,13 @@ avpipe_xc(
         AVCodecContext *dc = index >= 0 ? decoder_context->codec_context[index] : NULL;
         AVRational fps = dc ? av_guess_frame_rate(decoder_context->format_context, decoder_context->stream[index], NULL) : (AVRational){0,1};
         const aug_config *c = params->augmentation;
+        /* A live sync source may have no MADS program yet. Resolve its rate
+         * from the probed video before starting the video worker. */
+        if (c->mode == 1 && !c->fps_num && !c->fps_den && fps.num > 0 && fps.den > 0) {
+            aug_config *resolved = (aug_config *)c;
+            resolved->fps_num = fps.num;
+            resolved->fps_den = fps.den;
+        }
         if (!dc || (params->bypass_transcoding && c->mode!=1) || params->deinterlace || params->force_equal_fduration ||
             (is_live_source(decoder_context) && !c->sync_mode) || c->fps_num > INT32_MAX || c->fps_den > INT32_MAX ||
             av_cmp_q(fps,(AVRational){c->fps_num,c->fps_den})) {

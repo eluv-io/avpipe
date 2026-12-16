@@ -67,7 +67,9 @@ func (c *Config) Validate() error {
 	if c.Library == "" || strings.ContainsRune(c.Library, 0) {
 		return fmt.Errorf("augmentor library is required")
 	}
-	if err := c.Rate.Validate(); err != nil {
+	// Sync-only ingest may start before the MADS program arrives. avpipe probes
+	// the video rate in that case and checks the metadata rate when available.
+	if err := c.Rate.Validate(); err != nil && !(c.TGI != nil && c.TGI.Mode == "sync" && c.Rate.Num == 0 && c.Rate.Den == 0) {
 		return err
 	}
 	if c.Rate.Num > 1<<31-1 || c.Rate.Den > 1<<31-1 {

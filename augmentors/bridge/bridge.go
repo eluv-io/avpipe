@@ -240,6 +240,7 @@ func Query(handle uintptr, request, output unsafe.Pointer) (rc int) {
 	}
 	q := (*C.aug_request)(request)
 	if q.operation == C.AUG_OBSERVE_FRAME {
+		h.syncState.Rate = augmentors.FrameRate{Num: uint32(h.config.fps_num), Den: uint32(h.config.fps_den)}
 		if !h.observed {
 			p := int64(q.source_pts90k)
 			h.syncState.FirstSourcePTS90k = &p
@@ -297,6 +298,10 @@ func Query(handle uintptr, request, output unsafe.Pointer) (rc int) {
 		}
 	} else if q.operation != C.AUG_NEXT_DOCUMENT {
 		return h.fail(fmt.Errorf("unknown reference operation"))
+	}
+	rate := source.FrameRate()
+	if h.config.mode == 1 && rate.Num != 0 && uint64(rate.Num)*uint64(h.config.fps_den) != uint64(h.config.fps_num)*uint64(rate.Den) {
+		return h.fail(fmt.Errorf("MADS frame rate differs from ingest video"))
 	}
 	m, status, err := source.Query(query)
 	if h.cancelled.Load() {

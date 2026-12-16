@@ -26,7 +26,7 @@ bin/elvxc transcode \
   --filename 'udp://127.0.0.1:9000?timeout=10000000' \
   --format fmp4-segment --xc-type video --bypass \
   --video-time-base 60000 --video-frame-duration-ts 1001 \
-  --video-seg-duration-ts 1801800 --seg-duration 30.03 \
+  --video-seg-duration-ts 1801800 --seg-duration 30.03 --force-keyint 60 \
   --start-pts 0 --start-segment 1 --start-frag-index 1 \
   --copy-packaging ats_ts \
   --augmentor /path/to/ingest.json
