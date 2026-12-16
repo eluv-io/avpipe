@@ -66,8 +66,8 @@ bin/tgi-sample \
 
 `--duration` defaults to the end of the video. Source video must be progressive,
 limited-range 8-bit I420 BT.709 SDR with even dimensions. Video and metadata frame
-rates must match. Output contains H.264 video, starts at PTS zero, and is written
-atomically after successful processing. Audio is not included.
+rates must match. Output contains H.264 video in fragmented MP4, starts at PTS
+zero, and is available while processing. Audio is not included.
 
 ## Live behavior
 
@@ -120,8 +120,17 @@ unchanged in this trace even though output PTS starts at zero.
 Progress is printed once per second and on every new offset. The final summary
 includes frames, augmented/unmodified/unsynced frames, missing metadata,
 documents accepted/unusable, and cache evictions. Ctrl-C cancels pacing and closes
-the pipeline. Failed/cancelled runs preserve an existing output video; the CSV
-remains available for diagnosis.
+the pipeline. Output is written directly to `--output` as fragmented MP4, with an
+initialization segment followed by fragments of approximately two seconds of
+video. Existing output is overwritten when the encoder output opens. Completed
+fragments are flushed to disk during the run, so you can inspect or copy the file
+before processing finishes. A player may need to reopen the growing file after
+reaching its current end.
+
+On cancellation or failure, the file and CSV are retained. Completed fragments
+remain usable; the current incomplete fragment and buffered frames may be lost.
+Normal completion flushes the remaining frames and final fragment. The sample
+prints the output path at startup.
 
 ## Metadata conversion and tests
 

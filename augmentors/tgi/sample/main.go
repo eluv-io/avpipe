@@ -42,7 +42,7 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	f.SetOutput(stderr)
 	f.StringVar(&o.Video, "video", "", "TS source file")
 	f.StringVar(&o.Manifest, "metadata-manifest", "", "text file: one metadata-part path per line, in arrival order")
-	f.StringVar(&o.Output, "output", "", "output video MP4")
+	f.StringVar(&o.Output, "output", "", "output fragmented MP4 (written during processing; overwrites existing file)")
 	f.StringVar(&o.Library, "library", "augmentors/tgi/libsfa_node.so", "SmartFeed ABI 2 library with syncer and renderer")
 	f.Var(&o.Creatives, "creative", "Placement=image.png (repeatable)")
 	f.StringVar(&o.Filter, "filter", "null", "FFmpeg video filters applied after augmentation")

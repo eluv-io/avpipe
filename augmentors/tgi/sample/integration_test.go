@@ -149,6 +149,10 @@ func TestLiveSampleFailureAndCancellation(t *testing.T) {
 		if _, err := run(context.Background(), bad, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "expected 2") {
 			t.Fatal(err)
 		}
+		data, err := os.ReadFile(o.Output)
+		if err != nil || !bytes.Equal(data, sentinel) {
+			t.Fatal("ABI failure touched output before initialization", err)
+		}
 	})
 	t.Run("cancel", func(t *testing.T) {
 		delayed := o
@@ -198,8 +202,8 @@ func TestLiveSampleFailureAndCancellation(t *testing.T) {
 		}
 	})
 	data, err := os.ReadFile(o.Output)
-	if err != nil || !bytes.Equal(data, sentinel) {
-		t.Fatal("failed job replaced existing output", err)
+	if err != nil || !bytes.Contains(data, []byte("moov")) {
+		t.Fatal("failed job did not retain initialized fragmented output", err)
 	}
 }
 func TestNeverSyncStillProducesLiveOutput(t *testing.T) {
@@ -215,5 +219,60 @@ func TestNeverSyncStillProducesLiveOutput(t *testing.T) {
 	count := strings.TrimSpace(string(command(t, "ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "default=noprint_wrappers=1:nokey=1", o.Output)))
 	if n, _ := strconv.Atoi(count); n != 30 {
 		t.Fatalf("pass-through frames %q", count)
+	}
+}
+
+// A snapshot taken before run returns must already contain decodable video.
+func TestFragmentedOutputReadableDuringRun(t *testing.T) {
+	o, dir := fixture(t)
+	os.Remove(o.Video)
+	command(t, "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=gray:s=64x48:r=25", "-frames:v", "100", "-c:v", "libx264", "-preset", "ultrafast", "-g", "50", "-bf", "0", "-pix_fmt", "yuv420p", "-f", "mpegts", o.Video)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := run(ctx, o, &bytes.Buffer{})
+		done <- err
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	deadline := time.Now().Add(8 * time.Second)
+	var snapshot []byte
+	for time.Now().Before(deadline) {
+		data, _ := os.ReadFile(o.Output)
+		if bytes.Contains(data, []byte("moof")) && bytes.Contains(data, []byte("mdat")) {
+			snapshot = data
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if snapshot == nil {
+		t.Fatal("no fragment published while processing")
+	}
+	select {
+	case err := <-done:
+		done <- err // Keep deferred cleanup balanced.
+		t.Fatalf("processing ended before live snapshot: %v", err)
+	default:
+	}
+	path := filepath.Join(dir, "snapshot.mp4")
+	if err := os.WriteFile(path, snapshot, 0600); err != nil {
+		t.Fatal(err)
+	}
+	decoded := command(t, "ffmpeg", "-v", "error", "-i", path, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-")
+	if len(decoded) == 0 {
+		t.Fatal("live fragment contains no decodable frames")
+	}
+	cancel()
+	// Let cleanup close the file before checking that cancellation retained it.
+	err := <-done
+	done <- err
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	data, err := os.ReadFile(o.Output)
+	if err != nil || len(data) < len(snapshot) {
+		t.Fatal("cancellation discarded published fragments", err)
 	}
 }

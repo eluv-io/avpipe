@@ -189,17 +189,7 @@ func run(ctx context.Context, o options, log io.Writer) (result summary, runErr 
 			return result, err
 		}
 	}
-	temp, err := os.CreateTemp(filepath.Dir(o.Output), ".tgi-render-*.mp4")
-	if err != nil {
-		return result, err
-	}
-	tempPath := temp.Name()
-	if err = temp.Close(); err != nil {
-		_ = os.Remove(tempPath)
-		return result, err
-	}
-	defer os.Remove(tempPath)
-	config.Output = tempPath
+	config.Output = o.Output
 	cache := newCache(o.CacheWindow, o.CacheBytes)
 	replayCtx, cancelReplay := context.WithCancel(ctx)
 	defer cancelReplay()
@@ -221,6 +211,7 @@ func run(ctx context.Context, o options, log io.Writer) (result summary, runErr 
 		return result, fmt.Errorf("video fps %d/%d does not match metadata %d/%d", info.FPSNum, info.FPSDen, rate.Num, rate.Den)
 	}
 	fmt.Fprintf(log, "%s\nsource=%dx%d fps=%d/%d metadata_parts=%d first_header=%s:%d video_delay=%s metadata_delay=%s\n", info.Build, info.Width, info.Height, info.FPSNum, info.FPSDen, len(paths), first.TimeSpec, first.Time, o.VideoDelay, o.MetadataDelay)
+	fmt.Fprintf(log, "output=%s (fragmented MP4; completed fragments remain on cancellation/error)\n", o.Output)
 	start := time.Now()
 	bridge.start = start
 	bridge.lastProgress = start
@@ -288,8 +279,5 @@ func run(ctx context.Context, o options, log io.Writer) (result summary, runErr 
 		}
 	}
 	pipeline.Close()
-	if err = os.Rename(tempPath, o.Output); err != nil {
-		return result, err
-	}
 	return result, nil
 }

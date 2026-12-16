@@ -117,13 +117,21 @@ static int open_output(replay_pipeline *p, replay_config *c) {
     if (p->output->oformat->flags&AVFMT_GLOBALHEADER) p->encoder->flags|=AV_CODEC_FLAG_GLOBAL_HEADER;
     if ((rc=av_opt_set(p->encoder->priv_data,"preset",c->preset,0))<0) return avfail(p,"set encoder preset",rc);
     if ((rc=av_opt_set(p->encoder->priv_data,"crf",c->crf,0))<0) return avfail(p,"set encoder CRF",rc);
+    if ((rc=av_opt_set(p->encoder->priv_data,"tune","zerolatency",0))<0) return avfail(p,"set encoder tune",rc);
     if ((rc=avcodec_open2(p->encoder,codec,NULL))<0) return avfail(p,"open encoder",rc);
     p->stream=avformat_new_stream(p->output,NULL);
     if (!p->stream) return fail(p,"allocate output stream");
     p->stream->time_base=p->encoder->time_base;p->stream->avg_frame_rate=p->fps;
     if ((rc=avcodec_parameters_from_context(p->stream->codecpar,p->encoder))<0) return avfail(p,"copy encoder parameters",rc);
     if ((rc=avio_open(&p->output->pb,c->output,AVIO_FLAG_WRITE))<0) return avfail(p,"open output",rc);
-    if ((rc=avformat_write_header(p->output,NULL))<0) return avfail(p,"write MP4 header",rc);
+    AVDictionary *mux_options=NULL;
+    av_dict_set(&mux_options,"movflags","empty_moov+default_base_moof+frag_keyframe",0);
+    av_dict_set(&mux_options,"frag_duration","2000000",0);
+    rc=avformat_write_header(p->output,&mux_options);
+    av_dict_free(&mux_options);
+    if (rc<0) return avfail(p,"write fragmented MP4 header",rc);
+    avio_flush(p->output->pb);
+    if (p->output->pb->error<0) return avfail(p,"flush output header",p->output->pb->error);
     return 0;
 }
 int replay_open(replay_pipeline **out, replay_config *c, uintptr_t handle) {
@@ -183,6 +191,9 @@ static int encode_packets(replay_pipeline *p) {
         p->encoded->stream_index=p->stream->index;
         rc=av_interleaved_write_frame(p->output,p->encoded);av_packet_unref(p->encoded);
         if (rc<0) return avfail(p,"write encoded packet",rc);
+        // Publish completed fragments immediately, rather than retaining them in AVIO.
+        avio_flush(p->output->pb);
+        if (p->output->pb->error<0) return avfail(p,"flush output fragment",p->output->pb->error);
     }
     return rc==AVERROR(EAGAIN)||rc==AVERROR_EOF ? 0 : avfail(p,"receive encoded packet",rc);
 }
