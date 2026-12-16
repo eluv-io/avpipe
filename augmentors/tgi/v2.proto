@@ -1,0 +1,109 @@
+// Payload encoding for TGI metadata streams over MADS.
+// These streams use Time Spec 0x03 (frame_offset) or 0x04 (frame_number).
+// See ../mads.md, "TGI metadata".
+//
+// The MADS PDU type selects the message:
+//   Program data (0x01)     -> Program
+//   Frame data (0x02)       -> Frame
+//   Change data (0x03)      -> not used in schema version 1; receivers skip it
+
+syntax = "proto3";
+
+package mads.tgi.v1;
+
+option go_package = "example.com/tgi-metadata-provider/augmentors/tgi/v1;tgiv1";
+
+// Frames per second as a fraction, for example 60000/1001 for 59.94.
+message Rational {
+  uint32 num = 1;
+  uint32 den = 2;
+}
+
+message Size {
+  uint32 width = 1;
+  uint32 height = 2;
+}
+
+// Format of the video the producer analysed. From TGI's "sourceFormat".
+message SourceFormat {
+  Size size = 1;         // e.g. 1920x1080
+  Rational fps = 2;      // e.g. 60000/1001
+  bool interlaced = 3;
+}
+
+// Sent as MADS program data, first and again whenever a receiver may join
+// the stream. Its MADS Time is the time it was sent (normally the Time of
+// the next Frame); it applies to the whole program regardless.
+message Program {
+  // Producer identity, e.g. "tgi-smartfeed-augmentor-node".
+  string producer = 1;
+  // Producer software version, for diagnostics.
+  string producer_version = 2;
+  // Version of the TGI per-frame JSON document. 1 for the current format.
+  uint32 schema_version = 3;
+
+  // Size of the space that masks and placement corners use (TGI
+  // "processingWidth/Height" and "canvasSize"), e.g. 1280x720.
+  Size processing_size = 4;
+  SourceFormat source_format = 5;
+
+  // Frame rate defining the producer frame grid. For frame_offset MADS Time:
+  //   time_ns = round(n * den * 1e9 / num)
+  // For frame_number MADS Time is n directly. Required in both modes, normally
+  // equal to source_format.fps.
+  Rational time_rate = 6;
+  // Wall-clock time (Unix epoch, ms) at Time = 0, i.e. at the producer's
+  // origin. Informational; not used to match frames.
+  int64 origin_utc_ms = 7;
+}
+
+enum MaskEncoding {
+  MASK_ENCODING_UNSPECIFIED = 0;  // Invalid.
+  // Uncompressed GRAY8, row-major, width*height bytes, no row padding.
+  MASK_ENCODING_GRAY8_RAW = 1;
+  // GRAY8 as above, compressed with zlib (RFC 1950): Python zlib.compress,
+  // JavaScript CompressionStream("deflate"), Go compress/zlib.
+  // Receivers must support this encoding. Producers should use it.
+  MASK_ENCODING_GRAY8_ZLIB = 2;
+  // 8-bit grayscale PNG of width x height. Optional for receivers.
+  MASK_ENCODING_PNG = 3;
+}
+
+// One rectangle of the occlusion mask, in processing_size pixel coordinates.
+// Mask values: 255 = draw the ad, 0 = foreground hides the ad; values in
+// between blend.
+message MaskRegion {
+  uint32 x = 1;
+  uint32 y = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  MaskEncoding encoding = 5;
+  bytes data = 6;
+}
+
+// Sent as MADS frame data.
+message Frame {
+  // TGI's per-frame JSON document (the contents of N.json), UTF-8, passed
+  // unchanged to sfa_augment. Receivers need not parse it.
+  bytes document = 1;
+
+  // The occlusion mask. The receiver builds a processing_size GRAY8 buffer
+  // filled with 0, then copies each region into it in order (later regions
+  // overwrite earlier ones where they overlap). Regions must lie inside
+  // processing_size.
+  //
+  // Producers should send one region per placement, cropped to the
+  // bounding box of its corners. Ads are never drawn outside the
+  // placements, so pixels outside every region do not matter. A producer
+  // with a full-frame mask may send it as one region covering the frame.
+  //
+  // An empty list means no mask; the receiver passes no mask to the library.
+  // To send an all-black mask, include an explicit region containing zeros.
+  // isLive and hasMask remain inside document; they are not separate fields.
+  repeated MaskRegion mask = 2;
+
+  // Informational copies for logging and drift checks. Not used to match
+  // frames: the MADS Time field does that (offset ns or zero-based frame number).
+  int64 utc_ms = 3;      // "UTC-msec": wall-clock processing time
+  string timecode = 4;   // "timecode": producer timecode, 59.94 drop-frame
+}

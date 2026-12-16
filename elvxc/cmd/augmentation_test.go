@@ -56,7 +56,7 @@ func TestAugmentationLivePartABR(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		shared = "-dynamiclib"
 	}
-	rendererSource := filepath.Join(root, "augmentors/tgi/sample/native/testdata/fake_sfa.c")
+	rendererSource := filepath.Join(root, "augmentors/tgi/testdata/fake_sfa.c")
 	if *augmentationNoop {
 		rendererSource = filepath.Join(root, "augmentors/tgi/noop/smartfeed_noop.c")
 	}
