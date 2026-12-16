@@ -2,6 +2,8 @@
 
 #include "augmentor.h"
 #include "tgi/renderer.h"
+#include "tgi/session.h"
+#include <libavutil/mathematics.h>
 #include <libavutil/frame.h>
 #include <libavutil/pixfmt.h>
 #include <libavutil/time.h>
@@ -11,21 +13,31 @@
 
 struct aug_stage {
     aug_renderer renderer;
+    tgi_session *session;
     const aug_config *config;
     aug_at_f at;
+    aug_query_f query;
+    int observed;
     uintptr_t handle;
     char error[512];
 };
 
-aug_stage *aug_create(const aug_config *config, aug_at_f at, uintptr_t handle, char *error, size_t capacity)
+aug_stage *aug_create(const aug_config *config, aug_at_f at, aug_query_f query, uintptr_t handle, char *error, size_t capacity)
 {
     if (!config || !at || !config->kind || strcmp(config->kind,"tgi") || !config->library ||
-        !config->fps_num || !config->fps_den || !config->creatives || config->n_creatives<1 || config->n_creatives>32 || config->wait_ms<0 || config->wait_ms>60000) {
+        !config->fps_num || !config->fps_den || (config->mode!=1 && (!config->creatives || config->n_creatives<1)) || config->n_creatives>32 || config->wait_ms<0 || config->wait_ms>60000) {
         snprintf(error,capacity,"invalid augmentation configuration");return NULL;
     }
     aug_stage *s=calloc(1,sizeof(*s));
     if (!s) { snprintf(error,capacity,"allocate augmentation stage");return NULL; }
-    s->config=config;s->at=at;s->handle=handle;
+    s->config=config;s->at=at;s->query=query;s->handle=handle;
+    if (config->sync_mode) {
+        s->session=tgi_session_create(config,query,handle,error,capacity);
+        if (!s->session) {free(s);return NULL;}
+        s->renderer.pixel_format=AV_PIX_FMT_YUV420P;
+        s->renderer.require_bt709=s->renderer.require_progressive=1;
+        return s;
+    }
     if (tgi_renderer_create(config,&s->renderer,error,capacity)<0) { free(s);return NULL; }
     return s;
 }
@@ -41,6 +53,17 @@ int aug_process(aug_stage *s, AVFrame *frame, int64_t pts90k, volatile int *canc
         (frame->color_trc!=AVCOL_TRC_UNSPECIFIED && frame->color_trc!=AVCOL_TRC_BT709) ||
         frame->color_range==AVCOL_RANGE_JPEG))) {
         snprintf(s->error,sizeof(s->error),"augmentation requires progressive limited-range BT.709 I420 SDR input");return AUG_ERROR;
+    }
+    if (s->session) {
+        if (!s->observed && s->config->mode==1) {
+            aug_request request={.operation=AUG_OBSERVE_FRAME,.source_pts90k=pts90k};aug_metadata unused={0};
+            int rc=s->query(s->handle,&request,&unused);if (rc<0) return rc;s->observed=1;
+        }
+        tgi_result result={0};
+        int64_t frame_number=av_rescale_q(pts90k,(AVRational){1,90000},(AVRational){s->config->fps_den,s->config->fps_num});
+        int rc=tgi_session_process(s->session,frame,pts90k,frame_number,cancelled,&result);
+        if (rc<0) snprintf(s->error,sizeof(s->error),"%s",tgi_session_error(s->session));
+        return rc;
     }
     int64_t deadline=av_gettime_relative()+(int64_t)(s->config->wait_ms?s->config->wait_ms:1000)*1000;
     aug_metadata metadata={0};
@@ -68,5 +91,10 @@ int aug_process(aug_stage *s, AVFrame *frame, int64_t pts90k, volatile int *canc
 const char *aug_error(const aug_stage *s) { return s?s->error:"no augmentation stage"; }
 void aug_destroy(aug_stage **s) {
     if (!s || !*s) return;
-    (*s)->renderer.destroy((*s)->renderer.instance);free(*s);*s=NULL;
+    if ((*s)->session) {
+        tgi_session_stats stats={0};tgi_session_get_stats((*s)->session,&stats);
+        fprintf(stderr,"TGI summary frames=%llu augmented=%llu unmodified=%llu unsynced=%llu missing_metadata=%llu offsets=%llu\n",(unsigned long long)stats.frames,(unsigned long long)stats.augmented,(unsigned long long)stats.unmodified,(unsigned long long)stats.unsynced,(unsigned long long)stats.missing,(unsigned long long)stats.offsets);
+        tgi_session_destroy((*s)->session);
+    } else (*s)->renderer.destroy((*s)->renderer.instance);
+    free(*s);*s=NULL;
 }

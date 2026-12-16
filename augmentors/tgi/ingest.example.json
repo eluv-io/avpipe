@@ -1,0 +1,11 @@
+{
+  "type": "tgi",
+  "tgi": {
+    "mode": "sync",
+    "timeline_id": "nba-demo",
+    "metadata": "reference.mads",
+    "library": "libsfa_node.so",
+    "sync_mode": "continuous",
+    "sync_output": "sync-info.json"
+  }
+}

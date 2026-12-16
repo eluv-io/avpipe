@@ -1,7 +1,7 @@
 # CPU-only SmartFeed API no-op
 
-This is a separate implementation of the seven functions in
-`smartfeed_augmentor.h`. It requires only a C11 compiler: no proprietary TGI
+This is a CPU implementation of the ABI 2 renderer and syncer functions in
+`../sdk/`. It requires only a C11 compiler: no proprietary TGI
 library, FFmpeg, CUDA, NVIDIA driver, or GPU.
 
 ## Build and smoke-test
@@ -45,28 +45,20 @@ errors, timeout, cancellation, and source release.
 
 ## Run elvxc on macOS
 
-Build elvxc normally using the patched FFmpeg installation. Use the regular
-augmentation options and select the no-op library:
+Build elvxc normally using the patched FFmpeg installation. In the augmentor
+JSON described in [AUGMENTORS.md](../../AUGMENTORS.md), set `tgi.library` to the
+absolute path of `libsfa_node_noop.dylib` (Linux: `.so`). Keep the single MADS file,
+creative mappings, and either sync mode. Run the normal command with:
 
 ```sh
-bin/elvxc transcode \
-  --filename /path/to/live-part.mp4 \
-  --format dash --xc-type video --encoder libx264 --profile high \
-  --preset medium --crf 18 --enc-width 1280 --enc-height 720 \
-  --video-time-base 90000 --video-frame-duration-ts 1800 \
-  --video-seg-duration-ts 180000 --seg-duration 2 --force-keyint 100 \
-  --start-pts 0 --start-segment 1 --start-frag-index 1 \
-  --copy-packaging ats_ts \
-  --augmentor tgi --augment-metadata "$PWD/TST/Metadata" \
-  --augment-fps 50/1 \
-  --augment-library "$PWD/augmentors/tgi/noop/libsfa_node_noop.dylib" \
-  --augment-creative CourtSide=/path/to/advert.png
+bin/elvxc transcode ... --augmentor /path/to/augmentor.json
 ```
 
-Replace the paths, frame rate, and placement name as usual. On Linux use the
-`.so` filename. Creative configuration and metadata lookup still run, but the
-low-level library never writes frame pixels. The standalone Go video sample
-also accepts this library through its existing `--library` option.
+The no-op syncer accepts documents but always returns `SFA_NO_OFFSET`: it does
+not implement fingerprint matching. Video still passes through to the usual
+filters, encoder, and output. Use the explicit test double in the integration
+tests to exercise acquisition and rendering on a CPU. The standalone Go sample
+also accepts the no-op library via `--library`.
 
 The library returns `SFA_UNMODIFIED` for valid I420 frame/metadata arguments and
 `SFA_INVALID` for basic argument errors. It does not interpret JSON or emulate

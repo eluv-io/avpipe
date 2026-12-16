@@ -15,10 +15,10 @@ endif
 .PHONY: all check clean
 all: $(LIBRARY) sfa_augment_one_frame
 
-$(LIBRARY): smartfeed_noop.c ../smartfeed_augmentor.h
+$(LIBRARY): smartfeed_noop.c ../smartfeed_augmentor.h $(wildcard ../sdk/*.h)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOOP_CFLAGS) $(SHARED_FLAGS) $< -o $@ $(LDFLAGS) $(LDLIBS)
 
-sfa_augment_one_frame: ../augment_one_frame.c ../smartfeed_augmentor.h $(LIBRARY)
+sfa_augment_one_frame: ../augment_one_frame.c ../smartfeed_augmentor.h $(wildcard ../sdk/*.h) $(LIBRARY)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -Wall -Wextra $< -o $@ -L. -lsfa_node_noop $(TEST_RPATH) $(LDFLAGS) $(LDLIBS)
 
 check: all

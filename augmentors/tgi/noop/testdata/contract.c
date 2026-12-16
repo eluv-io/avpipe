@@ -1,4 +1,5 @@
 #include "smartfeed_augmentor.h"
+#include "sdk/smartfeed_syncer.h"
 #include <assert.h>
 #include <math.h>
 #include <stdint.h>
@@ -54,5 +55,17 @@ int main(void)
     assert(sfa_get_stats(a, NULL) == SFA_INVALID);
     assert(sfa_last_error(NULL));
     sfa_destroy(a); sfa_destroy(b); sfa_destroy(NULL);
+    sfa_syncer *syncer=NULL;
+    sfa_syncer_params sync_params={.fps=50,.scan=SFA_PROGRESSIVE};
+    assert(sfa_syncer_init(&sync_params,&syncer)==SFA_OK);
+    assert(sfa_syncer_push_document(syncer,json,2,"r0")==SFA_OK);
+    sfa_sync_result match={0};
+    assert(sfa_syncer_push_frame(syncer,&frame,100,NULL,0,NULL,&match)==SFA_NO_OFFSET);
+    assert(match.document_key[0]==0);
+    sfa_syncer_stats sync_stats;
+    assert(sfa_syncer_get_stats(syncer,&sync_stats)==SFA_OK);
+    assert(sync_stats.frames_seen==1 && sync_stats.documents_used==1 && sync_stats.offsets_reported==0);
+    assert(!memcmp(before_y,y,sizeof(y)) && !memcmp(before_u,u,sizeof(u)) && !memcmp(before_v,v,sizeof(v)));
+    sfa_syncer_destroy(syncer);sfa_syncer_destroy(NULL);
     return 0;
 }

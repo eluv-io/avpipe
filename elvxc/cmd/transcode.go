@@ -5,11 +5,13 @@ import (
 	"io"
 	"io/ioutil"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/eluv-io/avpipe"
+	"github.com/eluv-io/avpipe/augmentors"
 	"github.com/eluv-io/avpipe/broadcastproto/transport"
 	"github.com/eluv-io/avpipe/goavpipe"
 	"github.com/eluv-io/avpipe/goavpipe/stamp"
@@ -201,7 +203,8 @@ func (i *elvxcInput) Stat(streamIndex int, statType goavpipe.AVStatType, statArg
 
 // elvxcOutputOpener implements avpipe.OutputOpener
 type elvxcOutputOpener struct {
-	dir string
+	dir      string
+	recorder *augmentors.SyncRecorder
 }
 
 func (oo *elvxcOutputOpener) Open(h, fd int64, stream_index, seg_index int,
@@ -263,17 +266,20 @@ func (oo *elvxcOutputOpener) Open(h, fd int64, stream_index, seg_index int,
 		url:          filename,
 		stream_index: stream_index,
 		seg_index:    seg_index,
-		file:         f}
+		file:         f, recorder: oo.recorder, kind: out_type}
 
 	return oh, nil
 }
 
 // elvxcOutput implement avpipe.OutputHandler
 type elvxcOutput struct {
-	url          string
-	stream_index int
-	seg_index    int
-	file         *os.File
+	recorder       *augmentors.SyncRecorder
+	kind           goavpipe.AVType
+	firstOutputPTS *int64
+	url            string
+	stream_index   int
+	seg_index      int
+	file           *os.File
 }
 
 func (o *elvxcOutput) Write(buf []byte) (int, error) {
@@ -288,6 +294,21 @@ func (o *elvxcOutput) Seek(offset int64, whence int) (int64, error) {
 
 func (o *elvxcOutput) Close() error {
 	err := o.file.Close()
+	if err == nil && o.recorder != nil && o.kind == goavpipe.FMP4VideoSegment && o.firstOutputPTS != nil {
+		f, openErr := os.Open(o.url)
+		if openErr != nil {
+			return openErr
+		}
+		local, readErr := augmentors.FirstFMP4PTS(f)
+		closeErr := f.Close()
+		if readErr != nil {
+			return readErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		err = o.recorder.Part(filepath.Base(o.url), *o.firstOutputPTS, local)
+	}
 	return err
 }
 
@@ -313,6 +334,17 @@ func (o *elvxcOutput) Stat(streamIndex int, avType goavpipe.AVType, statType goa
 		doLog("segIdx", *segIdx)
 	case goavpipe.AV_OUT_STAT_FRAME_WRITTEN:
 		encodingStats := statArgs.(*avpipe.EncodingFrameStats)
+		if o.recorder != nil && o.kind == goavpipe.FMP4VideoSegment {
+			pts, err := augmentors.RescalePTS(encodingStats.LastPts, int64(encodingStats.TimeBaseNum)*90000, int64(encodingStats.TimeBaseDen))
+			if err != nil {
+				return err
+			}
+			if o.firstOutputPTS == nil || pts < *o.firstOutputPTS {
+				p := pts
+				o.firstOutputPTS = &p
+			}
+			o.recorder.OutputPTS(pts)
+		}
 		doLog("encodingStats", encodingStats)
 	}
 	return nil
@@ -1071,6 +1103,9 @@ func doTranscode(cmd *cobra.Command, args []string) error {
 	goavpipe.InitIOHandler(&elvxcInputOpener{url: filename, anc: feed}, nil)
 
 	outOpener := &elvxcOutputOpener{dir: dir}
+	if augmentationSource != nil {
+		outOpener.recorder = augmentationSource.Recorder
+	}
 	done := make(chan interface{})
 
 	for i := 0; i < int(nThreads); i++ {
@@ -1088,7 +1123,7 @@ func doTranscode(cmd *cobra.Command, args []string) error {
 		go func(params *goavpipe.XcParams, filename string) {
 
 			if augmentationSource != nil {
-				source, err := augmentationSource()
+				source, err := augmentationSource.Source()
 				if err != nil {
 					done <- err
 					return

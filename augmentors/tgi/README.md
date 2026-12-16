@@ -1,3 +1,6 @@
+Current integration and live-stream usage: [AUGMENTORS.md](../AUGMENTORS.md).
+The shared ABI 2 headers are in `sdk/`; `session.c` is used by xc and the sample.
+
 # SmartFeed Augmentor — integration notes
 
 A C library that draws adverts onto video frames. The host decodes, pairs each frame with its
@@ -85,7 +88,7 @@ augmented, so it is a usable smoke test for a new machine or a new driver:
 
 ```
 $ ./sfa_augment_one_frame
-ABI version 1
+ABI version 2
 SFA_OK: 86400 of 921600 luma samples changed
 ```
 
@@ -141,8 +144,7 @@ header changes, so always take the header and the `.so` from the same drop.
 and for anything you send us about a problem:
 
 ```
-SmartFeed Augmentor Node ABI 1 (v0.1.1-79-g141cfcf6d7, CUDA 12.0.140,
-sm 75,80,86,89,89-virtual, cudart static)
+SmartFeed Augmentor Node ABI 2 (...build-specific details...)
 ```
 
 It carries the commit, the toolkit, the GPU architectures the artefact contains and how the CUDA

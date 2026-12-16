@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -62,6 +61,7 @@ func readManifest(path string) ([]string, error) {
 type metadataDocument struct {
 	Key      string
 	Ordinal  uint64
+	Index    uint64
 	Part     int
 	TimeSpec augmentors.TimeSpec
 	Time     uint64
@@ -166,15 +166,8 @@ func (s *metadataSource) Next(ctx context.Context) (*metadataDocument, error) {
 		if err = proto.Unmarshal(p.Payload, frame); err != nil {
 			return nil, fmt.Errorf("%s: frame protobuf: %w", s.paths[s.part], err)
 		}
-		var identity struct {
-			Timecode  string          `json:"timecode"`
-			FrameHash json.RawMessage `json:"frameHash"`
-		}
-		if err = json.Unmarshal(frame.Document, &identity); err != nil {
-			return nil, fmt.Errorf("%s: frame JSON: %w", s.paths[s.part], err)
-		}
-		if identity.Timecode == "" || len(identity.FrameHash) == 0 || string(identity.FrameHash) == "null" {
-			return nil, fmt.Errorf("%s: sync requires JSON timecode and frameHash", s.paths[s.part])
+		if err = tgi.ValidateSyncDocument(frame.Document); err != nil {
+			return nil, fmt.Errorf("%s: %w", s.paths[s.part], err)
 		}
 		doc := &metadataDocument{Key: fmt.Sprintf("p%d-r%d", s.part, s.record), Ordinal: s.ordinal, Part: s.part, TimeSpec: p.TimeSpec, Time: p.Time, Program: s.program, Frame: frame, Bytes: int64(proto.Size(frame) + proto.Size(s.program))}
 		s.record++
@@ -192,6 +185,9 @@ type metadataCache struct {
 	entries          []*metadataDocument
 	head, pending    int
 	byKey            map[string]*metadataDocument
+	indexed          bool
+	lastIndex        uint64
+	byIndex          map[uint64]*metadataDocument
 	arrived, evicted uint64
 	done             bool
 	err              error
@@ -213,6 +209,7 @@ func (c *metadataCache) prune(now time.Time) {
 			break
 		}
 		delete(c.byKey, d.Key)
+		delete(c.byIndex, d.Index)
 		c.bytes -= d.Bytes
 		c.entries[c.head] = nil
 		c.head++
@@ -232,6 +229,25 @@ func (c *metadataCache) add(d *metadataDocument, now time.Time) error {
 	defer c.mu.Unlock()
 	if d.Bytes > c.maxBytes {
 		return fmt.Errorf("metadata record exceeds cache byte limit")
+	}
+	if c.indexed {
+		index := d.Time
+		if d.TimeSpec == augmentors.FrameOffset {
+			rate := augmentors.FrameRate{Num: d.Program.TimeRate.Num, Den: d.Program.TimeRate.Den}
+			var err error
+			index, err = rate.Frame(d.Time)
+			if err != nil {
+				return err
+			}
+		}
+		if c.arrived > 0 && index <= c.lastIndex {
+			return fmt.Errorf("sync-mode once requires increasing metadata frame indices: %d after %d", index, c.lastIndex)
+		}
+		d.Index, c.lastIndex = index, index
+		if c.byIndex == nil {
+			c.byIndex = make(map[uint64]*metadataDocument)
+		}
+		c.byIndex[index] = d
 	}
 	d.Arrived = now
 	c.byKey[d.Key] = d
@@ -262,6 +278,14 @@ func (c *metadataCache) get(key string, now time.Time) (*metadataDocument, bool)
 	d, ok := c.byKey[key]
 	return d, ok
 }
+func (c *metadataCache) getIndex(index uint64, now time.Time) (*metadataDocument, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.prune(now)
+	d, ok := c.byIndex[index]
+	return d, ok
+}
+
 func (c *metadataCache) finish(err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -1,0 +1,17 @@
+{
+  "type": "tgi",
+  "tgi": {
+    "mode": "render",
+    "timeline_id": "nba-demo",
+    "metadata": "reference.mads",
+    "library": "libsfa_node.so",
+    "sync_input": "sync-info.json",
+    "cuda_device": -1,
+    "creatives": {
+      "MidBottomLeft": "creatives/mid-bottom-left.png",
+      "MidTopRight": "creatives/mid-top-right.png",
+      "LeftTop": "creatives/left-top.png",
+      "RightBottom": "creatives/right-bottom.png"
+    }
+  }
+}

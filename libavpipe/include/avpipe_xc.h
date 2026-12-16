@@ -20,6 +20,8 @@
 /* Opaque augmentor types keep the installed public header self-contained. */
 typedef struct aug_config aug_config;
 typedef struct aug_metadata aug_metadata;
+typedef struct aug_request aug_request;
+typedef int (*aug_query_f)(uintptr_t, const aug_request *, aug_metadata *);
 typedef struct aug_stage aug_stage;
 typedef int (*aug_at_f)(uintptr_t, int64_t, aug_metadata *);
 
@@ -790,6 +792,7 @@ typedef struct xcparams_t {
     uintptr_t   event_source;
     const aug_config *augmentation; // Borrowed from Go job handle, never freed by params
     aug_at_f augment_at;
+    aug_query_f augment_query;
     uintptr_t augment_source;
 } xcparams_t;
 

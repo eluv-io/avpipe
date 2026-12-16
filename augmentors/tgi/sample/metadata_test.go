@@ -140,3 +140,38 @@ func TestHelpAndRequiredManifest(t *testing.T) {
 		t.Fatal("accepted absent inputs")
 	}
 }
+
+func TestIndexedMetadataCache(t *testing.T) {
+	for _, spec := range []augmentors.TimeSpec{augmentors.FrameNumber, augmentors.FrameOffset} {
+		t.Run(spec.String(), func(t *testing.T) {
+			c := newCache(time.Second, 20)
+			c.indexed = true
+			now := time.Now()
+			rate := augmentors.FrameRate{Num: 60000, Den: 1001}
+			for _, index := range []uint64{347052, 347054, 347055} {
+				stamp := index
+				if spec == augmentors.FrameOffset {
+					stamp, _ = rate.Time(index)
+				}
+				d := &metadataDocument{Key: strconv.FormatUint(index, 10), TimeSpec: spec, Time: stamp, Bytes: 10, Program: &tgi.Program{TimeRate: &tgi.Rational{Num: rate.Num, Den: rate.Den}}}
+				if err := c.add(d, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, index := range []uint64{347052, 347053} {
+				if _, ok := c.getIndex(index, now); ok {
+					t.Fatalf("found evicted/missing index %d", index)
+				}
+			}
+			if d, ok := c.getIndex(347054, now); !ok || d.Key != "347054" {
+				t.Fatal(d, ok)
+			}
+			if err := c.add(&metadataDocument{TimeSpec: augmentors.FrameNumber, Time: 347054, Bytes: 1}, now); err == nil {
+				t.Fatal("accepted repeated/backward index")
+			}
+			if _, ok := c.getIndex(347055, now.Add(2*time.Second)); ok {
+				t.Fatal("expired index retained")
+			}
+		})
+	}
+}

@@ -1,6 +1,7 @@
 package avpipe
 
 import (
+	"encoding/json"
 	"sync/atomic"
 	"testing"
 
@@ -61,5 +62,40 @@ func TestAugmentationInitFailureReleasesSource(t *testing.T) {
 	}
 	if s.closed.Load() != 1 {
 		t.Fatalf("source closed %d times", s.closed.Load())
+	}
+}
+
+type augmentationReferenceLifecycleSource struct{ augmentationLifecycleSource }
+
+func (s *augmentationReferenceLifecycleSource) FrameRate() augmentors.FrameRate {
+	return augmentors.FrameRate{Num: 25, Den: 1}
+}
+func (s *augmentationReferenceLifecycleSource) Query(augmentors.Request) (*augmentors.Metadata, augmentors.Status, error) {
+	return nil, augmentors.Absent, nil
+}
+
+func TestAugmentationJSONObjectWithFabricSource(t *testing.T) {
+	// No local metadata file or creative file is needed when the application
+	// supplies its own reference source and decoded assets.
+	var config augmentors.Config
+	if err := json.Unmarshal([]byte(`{"type":"tgi","tgi":{"library":"not-loaded-before-run.so","sync_mode":"once"}}`), &config); err != nil {
+		t.Fatal(err)
+	}
+	config.Creatives = []augmentors.Creative{{Name: "CourtSide", Width: 1, Height: 1, BGRA: []byte{0, 0, 255, 255}}}
+	source := new(augmentationReferenceLifecycleSource)
+	params := goavpipe.NewXcParams()
+	params.Augmentation = &config
+	params.AugmentationSource = source
+	handle, err := newAugmentation(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle.Cancel()
+	handle.Release()
+	if source.closed.Load() != 1 {
+		t.Fatal("source lifetime was not retained by job")
+	}
+	if config.Rate.Num != 0 {
+		t.Fatal("preparing a job mutated caller configuration")
 	}
 }

@@ -1,13 +1,14 @@
 #ifndef TGI_REPLAY_PIPELINE_H
 #define TGI_REPLAY_PIPELINE_H
 #include <stdint.h>
-#include "sdk/smartfeed_augmentor.h"
-#include "sdk/smartfeed_syncer.h"
+#include "../../session.h"
+
+#define REPLAY_FIXED_OFFSET 9
 
 typedef struct replay_pipeline replay_pipeline;
 typedef struct {
     const char *input, *output, *library, *filter, *preset, *crf;
-    int cuda_device, n_creatives;
+    int cuda_device, n_creatives, sync_once;
     sfa_creative *creatives;
     int64_t duration90k;
 } replay_config;
@@ -20,18 +21,8 @@ typedef struct {
     char *json;
     int json_len;
 } replay_document;
-typedef struct {
-    int64_t pts90k, frame_number, offset_pictures;
-    int sync_status, augment_status, metadata_found;
-    int64_t sync_us, augment_us;
-    uint64_t placements_drawn;
-    char key[SFA_DOCUMENT_KEY_MAX+1];
-} replay_result;
-typedef struct {
-    uint64_t frames, unsynced, missing, augmented, unmodified, offsets;
-    sfa_syncer_stats sync;
-    sfa_stats render;
-} replay_stats;
+typedef tgi_result replay_result;
+typedef tgi_session_stats replay_stats;
 
 int replay_open(replay_pipeline **out, replay_config *config, uintptr_t handle);
 void replay_info_get(replay_pipeline *, replay_info *);
@@ -45,7 +36,8 @@ void replay_close(replay_pipeline *);
 
 /* Metadata and trace callbacks run on the caller's video worker. */
 extern int GoReplayCancelled(uintptr_t);
+extern int GoReplayResetDocuments(uintptr_t);
 extern int GoReplayNextDocument(uintptr_t, replay_document *);
-extern int GoReplayMetadata(uintptr_t, char *, sfa_frame_metadata *);
+extern int GoReplayMetadata(uintptr_t, replay_result *, aug_metadata *);
 extern int GoReplayTrace(uintptr_t, replay_result *);
 #endif

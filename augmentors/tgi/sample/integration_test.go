@@ -19,6 +19,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/eluv-io/avpipe/augmentors"
+	"github.com/eluv-io/avpipe/augmentors/tgi"
 )
 
 func command(t *testing.T, name string, args ...string) []byte {
@@ -68,11 +71,11 @@ func compileSDK(t *testing.T, dir string, defines ...string) string {
 		name = strings.ReplaceAll(defines[0], "=", "-") + ".so"
 	}
 	library := filepath.Join(dir, name)
-	args := []string{shared, "-fPIC", "-std=c11", "-Wall", "-Wextra", "-I" + filepath.Join("native", "sdk")}
+	args := []string{shared, "-fPIC", "-std=c11", "-Wall", "-Wextra", "-I" + filepath.Join("..", "sdk")}
 	for _, define := range defines {
 		args = append(args, "-D"+define)
 	}
-	args = append(args, filepath.Join("native", "testdata", "sync_renderer.c"), "-o", library, "-lpthread")
+	args = append(args, filepath.Join("..", "testdata", "sync_renderer.c"), "-o", library, "-lpthread")
 	command(t, "cc", args...)
 	return library
 }
@@ -274,5 +277,82 @@ func TestFragmentedOutputReadableDuringRun(t *testing.T) {
 	data, err := os.ReadFile(o.Output)
 	if err != nil || len(data) < len(snapshot) {
 		t.Fatal("cancellation discarded published fragments", err)
+	}
+}
+
+func TestSyncOnceUsesMetadataIndex(t *testing.T) {
+	for _, spec := range []augmentors.TimeSpec{augmentors.FrameNumber, augmentors.FrameOffset} {
+		t.Run(spec.String(), func(t *testing.T) {
+			o, dir := fixture(t)
+			o.SyncMode = "once"
+			// Any syncer call after acquisition fails: fixed lookup must bypass it.
+			o.Library = compileSDK(t, dir, "TEST_FAIL_AFTER_ACQUISITION=1")
+			var manifest strings.Builder
+			for i, bounds := range [][2]int{{0, 10}, {10, 30}} {
+				path := filepath.Join(dir, fmt.Sprintf("indexed-%d", i))
+				var data bytes.Buffer
+				w, err := tgi.NewWriterWithTimeSpec(&data, 0, spec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p := &tgi.Program{SchemaVersion: 1, ProcessingSize: &tgi.Size{Width: 2, Height: 2}, TimeRate: &tgi.Rational{Num: 25, Den: 1}}
+				if err := w.WriteProgram(0, p); err != nil {
+					t.Fatal(err)
+				}
+				for n := bounds[0]; n < bounds[1]; n++ {
+					if n == 12 {
+						continue
+					} // Missing record must not shift later matches.
+					stamp := uint64(347052 + n)
+					mask, err := tgi.NewMaskRegion(0, 0, 2, 2, []byte{byte(180 + n), 255, 255, 255}, tgi.MaskZlib)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err = w.WriteFrame(stamp, &tgi.Frame{Document: []byte(fmtJSON(n, false)), Mask: []*tgi.MaskRegion{mask}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err = os.WriteFile(path, data.Bytes(), 0600); err != nil {
+					t.Fatal(err)
+				}
+				fmt.Fprintln(&manifest, path)
+			}
+			o.Manifest = filepath.Join(dir, "indexed.txt")
+			if err := os.WriteFile(o.Manifest, []byte(manifest.String()), 0600); err != nil {
+				t.Fatal(err)
+			}
+			stats, err := run(context.Background(), o, &bytes.Buffer{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stats.Native.Frames != 30 || stats.Native.Unsynced != 4 || stats.Native.Offsets != 1 || stats.Native.Missing != 1 || stats.Native.Augmented != 25 {
+				t.Fatalf("%+v", stats)
+			}
+			frames := command(t, "ffmpeg", "-v", "error", "-i", o.Output, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-")
+			size := 32 * 24 * 3 / 2
+			if len(frames) != 30*size || frames[15*size] != 195 || frames[29*size] != 209 {
+				t.Fatal("fixed mapping followed SDK offset change or lost final metadata")
+			}
+			file, err := os.Open(o.Trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			rows, err := csv.NewReader(file).ReadAll()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 31 || rows[5][5] != "NEW_OFFSET" {
+				t.Fatal("missing acquisition trace")
+			}
+			for _, row := range rows[6:] {
+				if row[5] != "FIXED_OFFSET" || row[13] != "0" {
+					t.Fatalf("SDK used after acquisition: %v", row)
+				}
+			}
+			if rows[13][8] != "false" || rows[14][8] != "true" {
+				t.Fatal("metadata gap shifted subsequent lookup")
+			}
+		})
 	}
 }

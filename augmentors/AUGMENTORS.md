@@ -1,129 +1,185 @@
-# ABR augmentation
+# Augmentation in avpipe xc
 
-The augmentation stage runs on decoded video:
-- before presentation filters
-- before encoder timestamp changes
+For ingest-only synchronization followed by render-only ABR jobs, see
+[tgi/TWO_STEP.md](tgi/TWO_STEP.md). The JSON `tgi.mode` selects `sync`, `render`,
+or the combined `sync_render` path described below.
 
-It is designed to run in the ABR stage:
-- input is a content 'part' (live or VOD)
-- output is ABR segments
+Augmentation runs on decoded video before presentation filters, scaling, and
+encoder timestamp changes. The regular xc pipeline continues to handle input,
+encoding, and ABR packaging. Both live UDP/RTP inputs and recorded parts can use
+TGI fingerprint synchronization.
 
-The augmentation stage is modular - current backend is TGI SmartFeed.
+## elvxc configuration
 
-## elvxc support
+Pass one augmentor option: `--augmentor /path/to/augmentor.json`.
 
-### Build
+```json
+{
+  "type": "tgi",
+  "tgi": {
+    "metadata": "reference.mads",
+    "library": "libsfa_node.so",
+    "sync_mode": "once",
+    "cuda_device": -1,
+    "creatives": {
+      "CourtSide": "creatives/advert.png"
+    }
+  }
+}
+```
+
+All relative paths resolve against the JSON file's directory. Creative mapping
+keys match placement names in the TGI document (`Name_period`, then `Name`,
+then `*` per the SDK); `CourtSide` above
+is illustrative. PNG/JPEG assets are decoded at initialization. See
+[tgi/augmentor.example.json](tgi/augmentor.example.json) for the four-placeholder
+example. `sync_mode` defaults to `continuous`; omitted `cuda_device` selects -1.
+
+`metadata` is **one binary MADS file**, not a metadata directory or manifest.
+Its program supplies the frame rate. Consecutive binary parts can be concatenated
+in chronological order, including their repeated program records:
+
+```sh
+cat parts/hqt_first.bin parts/hqt_second.bin > reference.mads
+```
+
+The file is loaded before xc starts. Compressed masks stay compressed until a
+frame is selected. Each job has an independent document cursor over the shared
+immutable reference. This initial file implementation retains the complete
+reference in memory and does not simulate metadata arrival timing or evict it.
+Use a finite reference that fits memory; TGI retains document keys for a
+30-minute metadata window. EOF of the metadata file does not end live video.
+Missing matches pass through unchanged.
+
+## Build and live replay
+
+Use the avpipe-patched FFmpeg installation:
 
 ```sh
 export PKG_CONFIG_PATH="$FFMPEG_DIST/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 go build -o bin/elvxc ./elvxc
 ```
 
-The augmentor shared library is loaded only when enabled
-- SmartFeed augmentation requires Linux x86-64 and NVIDIA
-- there is a "no op" version for testing without NVIDIA
+The real TGI library must implement **ABI 2**, including both syncer and renderer,
+and requires its supported Linux/NVIDIA environment. The library is loaded at
+runtime; building elvxc does not require the proprietary library.
 
-#### CPU-only
-
-`make -C augmentors/tgi/noop check`,
-
-Library selector:
-
-`--augment-library "$PWD/augmentors/tgi/noop/libsfa_node_noop.dylib"` in the normal
-elvxc command. On Linux use `libsfa_node_noop.so`. Metadata processing remains
-enabled; the library returns unchanged frames. See [tgi/noop/README.md](tgi/noop/README.md).
-
-#### elvxc example: a 30-second live part
-
-Use an actual live or VOD part - start at PTS 0.
-Metadata filenames represent the frame numbers produced by the augmetation analyzer (N.json, N.raw)
+Example receiver for 60000/1001 fps metadata/video:
 
 ```sh
 bin/elvxc transcode \
-  --filename /path/to/live-part.mp4 \
+  --filename 'udp://127.0.0.1:9000?timeout=10000000' \
   --format dash --xc-type video --encoder libx264 --profile high \
   --preset medium --crf 18 --enc-width 1280 --enc-height 720 \
-  --video-time-base 90000 --video-frame-duration-ts 1800 \
-  --video-seg-duration-ts 180000 --seg-duration 2 --force-keyint 100 \
-  --start-pts 2700000 --start-segment 16 --start-frag-index 151 \
+  --video-time-base 60000 --video-frame-duration-ts 1001 \
+  --video-seg-duration-ts 120000 --seg-duration 2 --force-keyint 120 \
+  --start-pts 0 --start-segment 1 --start-frag-index 1 \
   --copy-packaging ats_ts \
-  --augmentor tgi --augment-metadata /path/to/metadata \
-  --augment-fps 50/1 --augment-library /path/to/libsfa_node.so \
-  --augment-creative CourtSide=/path/to/advert.png \
-  --augment-recording-input-pts 9000000 \
-  --augment-metadata-input-pts 9000000
+  --augmentor /path/to/augmentor.json
 ```
 
-Augmentation options:
+Start the receiver and allow metadata loading to finish, then use your replay
+tool, or send the corresponding TS with:
 
-- `--augment-creative Placement=image.png`, repeatable; PNG/JPEG images are decoded
-  to straight-alpha BGRA at initialization.
-- `--augment-cuda-device -1`: current device, or an explicit device ordinal.
-- `--augment-wait-ms 1000`: maximum wait when a source answers "not yet".
-- `--augment-fail-on-missing`: fail on an absent frame document instead of pass-through.
+```sh
+ffmpeg -re -i source.ts -map 0:v:0 -c:v copy -f mpegts \
+  'udp://127.0.0.1:9000?pkt_size=1316'
+```
 
-## Timestamp mapping
+For a recorded part, replace `--filename` with its path and use the ordinary ABR
+job's rate, `--start-pts`, segment number, and fragment number. Output goes to the
+usual elvxc `O/O<handle>/` directory. These packaging parameters do not alter the
+synchronization frame number.
 
-The callback receives `augmentors.Position.PTS90k` - this is the recording PTS in recording timebase.
-(recording PTS starts at 0).
+## Synchronization and frame flow
 
 ```text
-query = decoded PTS (local to the part) converted to timescale 90,000
-      + StartPts converted to timescale 90,000
+decode -> synchronize/select metadata -> render -> existing filters -> encoder
 ```
 
-The metadata directory source maps this query to the metadata frame timeline:
+- **continuous:** supply original JSON documents to the syncer, match each
+  original decoded frame, and select metadata by the returned opaque document
+  key. Later accepted offset changes take effect automatically.
+- **once:** acquire an accepted match whose metadata is available. Anchor the
+  video's PTS-derived frame number to that document's MADS frame index and stop
+  the syncer. Select later records using
+  `metadata_anchor + (video_frame - video_anchor)`.
+- Once mode accepts increasing `frame_number` values or `frame_offset` values
+  converted to indices with the declared rational rate. Gaps remain gaps;
+  duplicate or backward metadata indices fail initialization.
+- Before acquisition, missing metadata, and renderer `UNMODIFIED` all preserve
+  the frame for normal downstream processing. Renderer errors stop the job.
+- Synchronization uses decoded source PTS in display order, before output PTS
+  rewriting. It does not add the ABR output `start_pts` to that timeline.
+- A repeated/backward video frame number invalidates a once-mode anchor and
+  restarts acquisition. Positive gaps preserve index-based selection. Once mode
+  does not perform periodic fingerprint verification or compensate for drift.
 
-```text
-producer ticks = query + recording_input_pts - metadata_input_pts
-frame index = round(producer ticks * fps_num / (90000 * fps_den))
-```
+Accepted matches log the source PTS, video frame, SDK diagnostic offset, MADS
+frame index, and document key. The stage prints frame/render/missing counters
+when it closes. TGI's own matcher logs are forwarded with a `[tgi:...]` prefix.
+Acquisition is asynchronous and can require a substantial video interval; earlier
+output frames are not rendered retroactively.
 
-Both inputs use unwrapped PTS as follows:
-- `recording_input_pts` is the input PTS saved for recording frame zero.
-- `metadata_input_pts` is the input PTS corresponding to producer metadata frame zero.
+Only progressive, limited-range 8-bit I420 BT.709 SDR inputs are supported.
+Deinterlacing, timestamp rewriting through equal-frame-duration processing,
+bypass, HDR/Dolby Vision, and multiview need further normalization/design work.
 
+## Content Fabric / Go API
 
-## Content Fabric / Go integration
-
-`goavpipe.XcParams` uses the following:
+The same JSON object unmarshals into `augmentors.Config`:
 
 ```go
-Augmentation       *augmentors.Config
-AugmentationSource augmentors.Source
-```
-
-The source interface is independent of the specific augmentor:
-
-```go
-type Source interface {
-    At(augmentors.Position) (*augmentors.Metadata, augmentors.Status, error)
-    Close() error
+var config augmentors.Config
+if err := json.Unmarshal(augmentorJSON, &config); err != nil {
+    return err
 }
+params.Augmentation = &config
+params.AugmentationSource = reference.Source()
 ```
 
-Status values are: `Available`, `Absent`, and `NotYet`.
+For a finite MADS input, construct `reference` using
+`tgi.ReadReference(reader, config.TGI.SyncMode == "once")`. A Fabric integration
+can instead supply its own `augmentors.ReferenceSource` backed by data-stream
+parts. That interface supplies a producer frame rate and serialized requests for
+next document, document by key, document by frame index, and replay of retained
+documents after a timeline reset. Next-document
+requests return JSON without inflating masks; exact lookups return JSON and an
+optional processing-sized GRAY8 mask, plus the original key and frame identity.
+`Close` must safely unblock producers on cancellation. SDK calls stay on the
+video's C worker; protobuf parsing remains in Go.
 
-TGI augmentor:
-- return exact-frame JSON and a processing-sized GRAY8 mask, or nil mask when none exists.
-- set `Config.Kind` to `tgi`, supply library path, frame rate, CUDA device and decoded
-creative images. 
-- for local images use `tgi.LoadCreative`
+The Go xc entry point resolves TGI settings, takes the rate from the source, and
+loads local creative mappings. Fabric can supply already decoded runtime
+`Config.Creatives` from its asset cache. It need not use the JSON `metadata`
+local-file path when it supplies its own source. Each xc job owns its source
+view. No sample package is imported by avpipe or elvxc.
 
-## Limitations / Notes
+The existing known-timeline `Source.At(Position)` API remains available to Go
+callers with a runtime Config and no TGI synchronization settings. That path
+keeps the recording-relative PTS mapping for rebased live parts. The elvxc JSON
+path uses the synchronized MADS source exclusively.
 
-- Only progressive, limited-range 8-bit I420 BT.709 SDR parts
-  (other formats require implementing explicit normalization)
-- Incompatible with: timestamp rewriting, deinterlacing, bypass, HDR/Dolby Vision, multiview
-- TGI frame processing and directory lookup are serial
+## Shared implementation and verification
 
-## Verification
+- `augmentors/tgi/session.c`: shared SDK loading, synchronization modes, rendering,
+  and counters, used by both xc and the Go sample.
+- `augmentors/tgi/reference.go`: single-file MADS reference, compressed masks, and
+  indexed source views.
+- `augmentors/bridge/`: callback buffers, lifetime/cancellation, and anchor mapping.
+- `augmentors/tgi/sdk/`: shared ABI 2 headers.
 
 ```sh
 go test -race ./augmentors/...
 go test -race . -run '^TestAugmentation'
-go test -race ./elvxc/cmd -run '^TestAugmentationLivePartABR$'
-
-# Use the CPU-only no-op API and compare all segments with augmentation disabled.
+go test -race ./elvxc/cmd -run 'TestAugmentation|TestAugmentorJSON'
+# CPU no-op regression of known-timeline ABR jobs:
 go test -race ./elvxc/cmd -run '^TestAugmentationLivePartABR$' -args -noop
 ```
+
+Integration tests use an explicit CPU SDK test double, not real fingerprint
+matching. They cover both modes through the CLI and actual local UDP replay,
+metadata gaps, rendering before scaling, segment numbering, and output PTS.
+Real fingerprint matching and GPU rendering still require a real-library run.
+The CPU [no-op library](tgi/noop/README.md) supports ABI 2, returns unchanged
+frames, and deliberately never claims a synchronization match.

@@ -812,11 +812,13 @@ set_loggers()
     connect_ffmpeg_log();
 }
 
+extern int AVPipeAugmentQuery(uintptr_t, const aug_request *, aug_metadata *);
 extern int AVPipeAugmentAt(uintptr_t, int64_t, aug_metadata *);
 void init_augmentation(xcparams_t *params, uintptr_t handle, const aug_config *config)
 {
     params->augmentation = config;
     params->augment_at = AVPipeAugmentAt;
+    params->augment_query = AVPipeAugmentQuery;
     params->augment_source = handle;
 }
 

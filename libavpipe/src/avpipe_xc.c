@@ -2595,7 +2595,10 @@ encode_frame(
         out_handlers = out_tracker->out_handlers;
         outctx = out_tracker->last_outctx;
 
-        if (out_handlers->avpipe_stater && outctx) {
+        int sync_observer=params->augmentation && params->augmentation->mode==1 && stream_index==decoder_context->video_stream_index;
+        const int64_t observer_pts=output_packet->pts;
+        const AVRational observer_tb=format_context->streams[output_packet->stream_index]->time_base;
+        if (!sync_observer && out_handlers->avpipe_stater && outctx) {
             if (stream_index == decoder_context->video_stream_index)
                 outctx->total_frames_written = encoder_context->video_frames_written;
             else
@@ -2615,6 +2618,15 @@ encode_frame(
             break;
         }
 
+        if (sync_observer) {
+            /* The boundary packet may close the old part. Use the muxer's new context. */
+            outctx=out_tracker->last_outctx;
+            if (out_handlers->avpipe_stater && outctx) {
+                outctx->total_frames_written=encoder_context->video_frames_written;
+                outctx->frames_written++;outctx->last_pts=observer_pts;outctx->last_time_base=observer_tb;
+                out_handlers->avpipe_stater(outctx,stream_index,out_stat_frame_written);
+            }
+        }
         /* Reset the packet to receive the next frame */
         av_packet_unref(output_packet);
     }
@@ -2833,19 +2845,38 @@ static int process_augmentation(coderctx_t *dec, coderctx_t *enc, xcparams_t *p,
     if (!p->augmentation) return eav_success;
     if (!dec->augmentation) {
         char message[512];
-        dec->augmentation = aug_create(p->augmentation, p->augment_at, p->augment_source, message, sizeof(message));
+        dec->augmentation = aug_create(p->augmentation, p->augment_at, p->augment_query, p->augment_source, message, sizeof(message));
         if (!dec->augmentation) { elv_err("Augmentation: %s",message); return eav_augmentation; }
     }
     if (frame->pts == AV_NOPTS_VALUE) return eav_augmentation;
     AVRational input_tb = dec->stream[stream_index]->time_base;
-    AVRational output_tb = enc->codec_context[stream_index]->time_base;
+
     int64_t local = av_rescale_q(frame->pts, input_tb, (AVRational){1,90000});
-    int64_t origin = av_rescale_q(p->start_pts, output_tb, (AVRational){1,90000});
+    int64_t origin = p->augmentation->sync_mode ? 0 : av_rescale_q(p->start_pts, enc->codec_context[stream_index]->time_base, (AVRational){1,90000});
     if ((origin > 0 && local > INT64_MAX-origin) || (origin < 0 && local < INT64_MIN-origin)) return eav_augmentation;
     int rc = aug_process(dec->augmentation, frame, local+origin, &dec->cancelled);
     if (rc == AUG_CANCELLED) return eav_cancelled;
     if (rc < 0) { elv_err("Augmentation: %s", aug_error(dec->augmentation)); return eav_augmentation; }
     return eav_success;
+}
+
+/* Sync-only ingest observes decoded frames while the original encoded packet
+ * follows the ordinary bypass mux path. The observer never writes pixels. */
+static int observe_sync_packet(coderctx_t *dec,coderctx_t *enc,xcparams_t *p,AVPacket *packet,int index)
+{
+    AVCodecContext *codec=dec->codec_context[index];
+    int rc=avcodec_send_packet(codec,packet);
+    if (rc==AVERROR_INVALIDDATA && packet) return eav_success;
+    if (rc<0 && rc!=AVERROR_EOF) return eav_send_packet;
+    AVFrame *frame=av_frame_alloc();if (!frame) return eav_mem_alloc;
+    int result=eav_success;
+    while ((rc=avcodec_receive_frame(codec,frame))>=0) {
+        result=process_augmentation(dec,enc,p,frame,index);av_frame_unref(frame);
+        if (result!=eav_success) break;
+    }
+    av_frame_free(&frame);
+    if (result!=eav_success) return result;
+    return rc==AVERROR(EAGAIN)||rc==AVERROR_EOF?eav_success:eav_receive_frame;
 }
 
 static int
@@ -2895,6 +2926,10 @@ transcode_video(
          *
          */
 
+        if (p->augmentation && p->augmentation->mode==1) {
+            int observed=observe_sync_packet(decoder_context,encoder_context,p,packet,stream_index);
+            if (observed!=eav_success) return observed;
+        }
         return do_bypass(0, decoder_context, encoder_context, packet, p, debug_frame_level);
     }
 
@@ -3133,8 +3168,11 @@ transcode_video_func(
 
     /* Keep node creation, regular calls, decoder drain and destruction on one
      * video worker. CUDA device/context state must not migrate to the mux thread. */
-    if (params->augmentation && err == eav_success && !decoder_context->cancelled)
-        err = flush_decoder(decoder_context, encoder_context, decoder_context->video_stream_index, params, xctx->debug_frame_level);
+    if (params->augmentation && err == eav_success && !decoder_context->cancelled) {
+        if (params->bypass_transcoding && params->augmentation->mode==1)
+            err=observe_sync_packet(decoder_context,encoder_context,params,NULL,decoder_context->video_stream_index);
+        else err = flush_decoder(decoder_context, encoder_context, decoder_context->video_stream_index, params, xctx->debug_frame_level);
+    }
     aug_destroy(&decoder_context->augmentation);
 
     av_frame_free(&frame);
@@ -3902,10 +3940,10 @@ avpipe_xc(
         AVCodecContext *dc = index >= 0 ? decoder_context->codec_context[index] : NULL;
         AVRational fps = dc ? av_guess_frame_rate(decoder_context->format_context, decoder_context->stream[index], NULL) : (AVRational){0,1};
         const aug_config *c = params->augmentation;
-        if (!dc || params->bypass_transcoding || params->deinterlace || params->force_equal_fduration ||
-            is_live_source(decoder_context) || c->fps_num > INT32_MAX || c->fps_den > INT32_MAX ||
+        if (!dc || (params->bypass_transcoding && c->mode!=1) || params->deinterlace || params->force_equal_fduration ||
+            (is_live_source(decoder_context) && !c->sync_mode) || c->fps_num > INT32_MAX || c->fps_den > INT32_MAX ||
             av_cmp_q(fps,(AVRational){c->fps_num,c->fps_den})) {
-            elv_err("Augmentation requires a progressive SDR live part and a matching metadata frame rate");
+            elv_err("Augmentation requires progressive SDR transcoding and a matching metadata frame rate (live input requires synchronization)");
             return eav_param;
         }
     }

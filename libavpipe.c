@@ -1,4 +1,5 @@
 #include "augmentors/tgi/renderer.c" // PENDING(SS) may become optional
+#include "augmentors/tgi/session.c"
 #include "augmentors/augmentor.c"
 #include "libavpipe/src/avpipe_filters.c"
 #include "libavpipe/src/avpipe_overlay.c"

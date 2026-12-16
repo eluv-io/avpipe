@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eluv-io/avpipe/augmentors"
 	"github.com/eluv-io/avpipe/augmentors/tgi"
 	"github.com/eluv-io/avpipe/augmentors/tgi/sample/native"
 )
@@ -31,6 +32,15 @@ type callbacks struct {
 	chosen          *metadataDocument
 	lastProgress    time.Time
 	frames, matched uint64
+	anchor          augmentors.Anchor
+}
+
+func (c *callbacks) ResetDocuments() error {
+	c.cache.mu.Lock()
+	defer c.cache.mu.Unlock()
+	c.cache.prune(time.Now())
+	c.cache.pending = c.cache.head
+	return nil
 }
 
 func (c *callbacks) NextDocument() (native.Document, bool, error) {
@@ -41,8 +51,22 @@ func (c *callbacks) NextDocument() (native.Document, bool, error) {
 	c.lastArrived = d.Key
 	return native.Document{Key: d.Key, JSON: d.Frame.Document}, true, nil
 }
-func (c *callbacks) Metadata(key string) (native.Metadata, bool, error) {
-	d, ok := c.cache.get(key, time.Now())
+func (c *callbacks) Metadata(key string, videoFrame int64, fixed bool) (native.Metadata, bool, error) {
+	var d *metadataDocument
+	var ok bool
+	if fixed {
+		if index, valid := c.anchor.Frame(videoFrame); valid {
+			d, ok = c.cache.getIndex(index, time.Now())
+		}
+	} else {
+		d, ok = c.cache.get(key, time.Now())
+		if ok {
+			c.anchor = augmentors.Anchor{Video: videoFrame, Metadata: d.Index}
+			if c.cache.indexed && c.log != nil {
+				fmt.Fprintf(c.log, "fixed mapping anchor video_frame=%d metadata_frame=%d document=%q\n", videoFrame, d.Index, d.Key)
+			}
+		}
+	}
 	c.chosen = nil
 	if !ok {
 		return native.Metadata{}, false, nil
@@ -52,7 +76,7 @@ func (c *callbacks) Metadata(key string) (native.Metadata, bool, error) {
 		return native.Metadata{}, false, fmt.Errorf("metadata %s: %w", key, err)
 	}
 	c.chosen = d
-	return native.Metadata{JSON: d.Frame.Document, Mask: mask, Width: int(d.Program.ProcessingSize.Width), Height: int(d.Program.ProcessingSize.Height)}, true, nil
+	return native.Metadata{FrameIndex: d.Index, HasFrame: c.cache.indexed, Key: d.Key, JSON: d.Frame.Document, Mask: mask, Width: int(d.Program.ProcessingSize.Width), Height: int(d.Program.ProcessingSize.Height)}, true, nil
 }
 func (c *callbacks) Trace(r native.Result) error {
 	now := time.Now()
@@ -120,6 +144,12 @@ func ticksDuration(ticks int64) time.Duration {
 	return time.Duration(ticks/90000)*time.Second + time.Duration(ticks%90000)*time.Second/90000
 }
 func run(ctx context.Context, o options, log io.Writer) (result summary, runErr error) {
+	if o.SyncMode == "" {
+		o.SyncMode = "continuous"
+	}
+	if o.SyncMode != "continuous" && o.SyncMode != "once" {
+		return result, fmt.Errorf("sync-mode must be continuous or once")
+	}
 	if o.Video == "" || o.Manifest == "" || o.Output == "" || o.Library == "" || len(o.Creatives) == 0 {
 		return result, fmt.Errorf("requires --video, --metadata-manifest, --output, and --creative")
 	}
@@ -142,7 +172,7 @@ func run(ctx context.Context, o options, log io.Writer) (result summary, runErr 
 		return result, err
 	}
 	inputs := append([]string{o.Video, o.Manifest}, paths...)
-	config := native.Config{Input: o.Video, Library: o.Library, Filter: o.Filter, Preset: o.Preset, CRF: o.CRF, CUDADevice: o.CUDADevice, Duration90k: int64(o.Duration/time.Second)*90000 + int64(o.Duration%time.Second)*90000/int64(time.Second)}
+	config := native.Config{SyncOnce: o.SyncMode == "once", Input: o.Video, Library: o.Library, Filter: o.Filter, Preset: o.Preset, CRF: o.CRF, CUDADevice: o.CUDADevice, Duration90k: int64(o.Duration/time.Second)*90000 + int64(o.Duration%time.Second)*90000/int64(time.Second)}
 	for _, spec := range o.Creatives {
 		name, path, ok := strings.Cut(spec, "=")
 		if !ok || name == "" || path == "" || strings.ContainsRune(name, 0) {
@@ -191,6 +221,7 @@ func run(ctx context.Context, o options, log io.Writer) (result summary, runErr 
 	}
 	config.Output = o.Output
 	cache := newCache(o.CacheWindow, o.CacheBytes)
+	cache.indexed = o.SyncMode == "once"
 	replayCtx, cancelReplay := context.WithCancel(ctx)
 	defer cancelReplay()
 	defer func() {
@@ -211,7 +242,7 @@ func run(ctx context.Context, o options, log io.Writer) (result summary, runErr 
 		return result, fmt.Errorf("video fps %d/%d does not match metadata %d/%d", info.FPSNum, info.FPSDen, rate.Num, rate.Den)
 	}
 	fmt.Fprintf(log, "%s\nsource=%dx%d fps=%d/%d metadata_parts=%d first_header=%s:%d video_delay=%s metadata_delay=%s\n", info.Build, info.Width, info.Height, info.FPSNum, info.FPSDen, len(paths), first.TimeSpec, first.Time, o.VideoDelay, o.MetadataDelay)
-	fmt.Fprintf(log, "output=%s (fragmented MP4; completed fragments remain on cancellation/error)\n", o.Output)
+	fmt.Fprintf(log, "output=%s sync_mode=%s (fragmented MP4; completed fragments remain on cancellation/error)\n", o.Output, o.SyncMode)
 	start := time.Now()
 	bridge.start = start
 	bridge.lastProgress = start

@@ -18,22 +18,9 @@
 struct replay_pipeline {
     uintptr_t handle;
     char error[1024];
-    void *library;
-    sfa_node *node;
-    sfa_syncer *syncer;
-    uint32_t (*abi)(void);
-    const char *(*build)(void);
-    sfa_status (*init)(const sfa_init_params *, sfa_node **);
-    sfa_status (*augment)(sfa_node *, sfa_image *, const sfa_frame_metadata *);
-    sfa_status (*render_stats)(sfa_node *, sfa_stats *);
-    const char *(*render_error)(sfa_node *);
-    void (*destroy)(sfa_node *);
-    sfa_status (*sync_init)(const sfa_syncer_params *, sfa_syncer **);
-    sfa_status (*push_document)(sfa_syncer *, const char *, int32_t, const char *);
-    sfa_status (*push_frame)(sfa_syncer *, const sfa_image *, int64_t, const char *, int32_t, const char *, sfa_sync_result *);
-    sfa_status (*sync_stats)(sfa_syncer *, sfa_syncer_stats *);
-    const char *(*sync_error)(sfa_syncer *);
-    void (*sync_destroy)(sfa_syncer *);
+    tgi_session *session;
+    aug_config augmentation_config;
+    aug_creative creatives[32];
     AVFormatContext *input, *output;
     AVCodecContext *decoder, *encoder;
     AVFilterGraph *graph;
@@ -57,30 +44,30 @@ static int avfail(replay_pipeline *p, const char *operation, int code) {
     return fail(p,"%s: %s",operation,error);
 }
 static int interrupted(void *opaque) {return GoReplayCancelled(((replay_pipeline *)opaque)->handle);}
-static void sdk_log(int level, const char *message, void *unused) {
-    (void)unused;
-    if (level>=SFA_LOG_INFO) fprintf(stderr,"[tgi:%d] %s\n",level,message);
+static int sample_query(uintptr_t handle, const aug_request *request, aug_metadata *out) {
+    if (GoReplayCancelled(handle)) return AUG_CANCELLED;
+    if (request->operation==AUG_OBSERVE_FRAME || request->operation==AUG_PUBLISH_SYNC) return AUG_ABSENT;
+    if (request->operation==AUG_RESET_DOCUMENTS) return GoReplayResetDocuments(handle);
+    if (request->operation==AUG_NEXT_DOCUMENT) {
+        replay_document doc={0};int rc=GoReplayNextDocument(handle,&doc);
+        if (rc<=0) return rc;
+        memset(out,0,sizeof(*out));out->json=doc.json;out->json_len=doc.json_len;
+        snprintf(out->key,sizeof(out->key),"%s",doc.key);
+        return AUG_READY;
+    }
+    replay_result result={0};result.frame_number=request->video_frame;
+    result.sync_status=request->fixed?TGI_FIXED_OFFSET:SFA_OFFSET_UNCHANGED;
+    if (request->key) snprintf(result.key,sizeof(result.key),"%s",request->key);
+    return GoReplayMetadata(handle,&result,out);
 }
-static int load_sdk(replay_pipeline *p, replay_config *c) {
-    p->library=dlopen(c->library,RTLD_NOW|RTLD_LOCAL);
-    if (!p->library) return fail(p,"load TGI library: %s",dlerror());
-#define LOAD(field,symbol) do { *(void **)(&p->field)=dlsym(p->library,symbol); if (!p->field) return fail(p,"missing TGI symbol %s",symbol); } while(0)
-    LOAD(abi,"sfa_abi_version"); LOAD(build,"sfa_build_info");
-    if (p->abi()!=SFA_ABI_VERSION) return fail(p,"TGI ABI %u, expected %d",p->abi(),SFA_ABI_VERSION);
-    LOAD(init,"sfa_init"); LOAD(augment,"sfa_augment"); LOAD(destroy,"sfa_destroy");
-    LOAD(render_stats,"sfa_get_stats"); LOAD(render_error,"sfa_last_error");
-    LOAD(sync_init,"sfa_syncer_init"); LOAD(push_document,"sfa_syncer_push_document");
-    LOAD(push_frame,"sfa_syncer_push_frame"); LOAD(sync_destroy,"sfa_syncer_destroy");
-    LOAD(sync_stats,"sfa_syncer_get_stats"); LOAD(sync_error,"sfa_syncer_last_error");
-#undef LOAD
-    sfa_init_params render={0}; render.cuda_device=c->cuda_device;
-    render.fps=av_q2d(p->fps); render.creatives=c->creatives; render.n_creatives=c->n_creatives; render.log_cb=sdk_log;
-    sfa_status rc=p->init(&render,&p->node);
-    if (rc!=SFA_OK) return fail(p,"TGI renderer init: status %d",rc);
-    sfa_syncer_params sync={0}; sync.fps=render.fps; sync.scan=SFA_PROGRESSIVE; sync.log_cb=sdk_log;
-    rc=p->sync_init(&sync,&p->syncer);
-    if (rc!=SFA_OK) return fail(p,"TGI syncer init: status %d",rc);
-    return 0;
+static int load_session(replay_pipeline *p, replay_config *c) {
+    for (int i=0;i<c->n_creatives;i++) {
+        sfa_creative *v=&c->creatives[i];
+        p->creatives[i]=(aug_creative){.name=(char *)v->name,.bgra=(uint8_t *)v->bgra,.width=v->width,.height=v->height};
+    }
+    p->augmentation_config=(aug_config){.kind="tgi",.library=(char *)c->library,.fps_num=p->fps.num,.fps_den=p->fps.den,.cuda_device=c->cuda_device,.n_creatives=c->n_creatives,.creatives=p->creatives,.sync_mode=c->sync_once?2:1};
+    p->session=tgi_session_create(&p->augmentation_config,sample_query,p->handle,p->error,sizeof(p->error));
+    return p->session?0:-1;
 }
 static int open_output(replay_pipeline *p, replay_config *c) {
     int rc;
@@ -161,11 +148,11 @@ int replay_open(replay_pipeline **out, replay_config *c, uintptr_t handle) {
     if (p->decoder->width<=0 || p->decoder->height<=0 || (p->decoder->width&1) || (p->decoder->height&1)) return fail(p,"source must have positive even dimensions");
     p->packet=av_packet_alloc();p->encoded=av_packet_alloc();p->frame=av_frame_alloc();p->filtered=av_frame_alloc();
     if (!p->packet || !p->encoded || !p->frame || !p->filtered) return fail(p,"allocate video buffers");
-    if (load_sdk(p,c)<0 || open_output(p,c)<0) return -1;
+    if (load_session(p,c)<0 || open_output(p,c)<0) return -1;
     return 0;
 }
 void replay_info_get(replay_pipeline *p, replay_info *out) {
-    *out=(replay_info){p->decoder->width,p->decoder->height,p->fps.num,p->fps.den,p->build()};
+    *out=(replay_info){p->decoder->width,p->decoder->height,p->fps.num,p->fps.den,tgi_session_build(p->session)};
 }
 int replay_next(replay_pipeline *p, int64_t *relative_dts90k) {
     int rc;
@@ -223,45 +210,12 @@ static int process_frame(replay_pipeline *p, AVFrame *f) {
         (f->color_primaries!=AVCOL_PRI_UNSPECIFIED && f->color_primaries!=AVCOL_PRI_BT709))
         return fail(p,"sample requires progressive limited-range 8-bit I420 BT.709 SDR video");
     if (f->width!=p->decoder->width || f->height!=p->decoder->height) return fail(p,"video dimensions changed");
-    replay_document doc={0};int ready;
-    while ((ready=GoReplayNextDocument(p->handle,&doc))>0) {
-        sfa_status rc=p->push_document(p->syncer,doc.json,doc.json_len,doc.key);
-        if (rc!=SFA_OK) return fail(p,"sync document: status %d: %s",rc,p->sync_error(p->syncer));
-    }
-    if (ready<0) return fail(p,"metadata arrival callback failed");
-    sfa_image image={0};image.width=f->width;image.height=f->height;
-    for (int i=0;i<3;i++) {image.plane[i]=f->data[i];image.stride[i]=f->linesize[i];}
-    replay_result result={0};result.augment_status=-1;
-    result.pts90k=av_rescale_q(pts,p->time_base,(AVRational){1,90000});
-    result.frame_number=av_rescale_q(pts,p->time_base,av_inv_q(p->fps));
-    sfa_sync_result sync={0};int64_t began=av_gettime_relative();
-    result.sync_status=p->push_frame(p->syncer,&image,result.frame_number,NULL,0,NULL,&sync);
-    result.sync_us=av_gettime_relative()-began;
-    result.offset_pictures=sync.offset_pictures;
-    memcpy(result.key,sync.document_key,sizeof(result.key));
-    p->stats.frames++;
-    if (result.sync_status==SFA_NO_OFFSET) p->stats.unsynced++;
-    else if (result.sync_status==SFA_NEW_OFFSET || result.sync_status==SFA_OFFSET_UNCHANGED) {
-        if (result.sync_status==SFA_NEW_OFFSET) p->stats.offsets++;
-        sfa_frame_metadata metadata={0};
-        if (result.key[0]) {
-            ready=GoReplayMetadata(p->handle,result.key,&metadata);
-            if (ready<0) return fail(p,"metadata lookup callback failed");
-            result.metadata_found=ready;
-        }
-        if (result.metadata_found) {
-            int rc=av_frame_make_writable(f);
-            if (rc<0) return avfail(p,"make frame writable",rc);
-            for (int i=0;i<3;i++) {image.plane[i]=f->data[i];image.stride[i]=f->linesize[i];}
-            sfa_stats before={0},after={0};p->render_stats(p->node,&before);
-            began=av_gettime_relative();result.augment_status=p->augment(p->node,&image,&metadata);
-            result.augment_us=av_gettime_relative()-began;p->render_stats(p->node,&after);
-            result.placements_drawn=after.augmented_placements-before.augmented_placements;
-            if (result.augment_status!=SFA_OK && result.augment_status!=SFA_UNMODIFIED)
-                return fail(p,"augment: status %d: %s",result.augment_status,p->render_error(p->node));
-            if (result.augment_status==SFA_OK) p->stats.augmented++;else p->stats.unmodified++;
-        } else p->stats.missing++;
-    } else return fail(p,"sync frame: status %d: %s",result.sync_status,p->sync_error(p->syncer));
+    replay_result result={0};
+    int64_t pts90k=av_rescale_q(pts,p->time_base,(AVRational){1,90000});
+    int64_t frame_number=av_rescale_q(pts,p->time_base,av_inv_q(p->fps));
+    if (tgi_session_process(p->session,f,pts90k,frame_number,NULL,&result)<0)
+        return fail(p,"%s",tgi_session_error(p->session));
+    tgi_session_get_stats(p->session,&p->stats);
     if (GoReplayTrace(p->handle,&result)<0) return fail(p,"trace callback failed");
     f->colorspace=AVCOL_SPC_BT709;f->color_range=AVCOL_RANGE_MPEG;
     f->color_primaries=AVCOL_PRI_BT709;f->color_trc=AVCOL_TRC_BT709;
@@ -299,21 +253,18 @@ int replay_finish(replay_pipeline *p) {
     p->finished=1;return 0;
 }
 void replay_stats_get(replay_pipeline *p, replay_stats *out) {
-    *out=p->stats;
-    if (p->syncer) p->sync_stats(p->syncer,&out->sync);
-    if (p->node) p->render_stats(p->node,&out->render);
+    tgi_session_get_stats(p->session,out);
 }
+
 const char *replay_error(replay_pipeline *p) {return p ? p->error : "allocate native pipeline";}
 void replay_close(replay_pipeline *p) {
     if (!p) return;
-    if (p->syncer) p->sync_destroy(p->syncer);
-    if (p->node) p->destroy(p->node);
+    tgi_session_destroy(p->session);
     av_frame_free(&p->frame);av_frame_free(&p->filtered);
     av_packet_free(&p->packet);av_packet_free(&p->encoded);
     avfilter_graph_free(&p->graph);
     avcodec_free_context(&p->decoder);avcodec_free_context(&p->encoder);
     avformat_close_input(&p->input);
     if (p->output) {if (p->output->pb) avio_closep(&p->output->pb);avformat_free_context(p->output);}
-    if (p->library) dlclose(p->library);
     free(p);
 }

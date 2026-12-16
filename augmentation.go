@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"unsafe"
 
+	"github.com/eluv-io/avpipe/augmentors"
 	"github.com/eluv-io/avpipe/augmentors/bridge"
+	"github.com/eluv-io/avpipe/augmentors/tgi"
 	"github.com/eluv-io/avpipe/goavpipe"
 )
 
@@ -22,10 +24,26 @@ func newAugmentation(params *goavpipe.XcParams) (*bridge.Handle, error) {
 		}
 		return nil, nil
 	}
-	if params.BypassTranscoding || params.InputCfg.CopyMode == goavpipe.CopyModeRawOnly || params.XcType != goavpipe.XcVideo && params.XcType != goavpipe.XcAll && params.XcType != 0 || params.Deinterlace != 0 || params.ForceEqualFDuration || params.VideoLayout != 0 || params.PreserveDolbyVision || params.BitDepth > 8 {
+	syncOnly := params.Augmentation.TGI != nil && params.Augmentation.TGI.Mode == "sync"
+	if (params.BypassTranscoding && !syncOnly) || params.InputCfg.CopyMode == goavpipe.CopyModeRawOnly || params.XcType != goavpipe.XcVideo && params.XcType != goavpipe.XcAll && params.XcType != 0 || params.Deinterlace != 0 || params.ForceEqualFDuration || params.VideoLayout != 0 || params.PreserveDolbyVision || params.BitDepth > 8 {
 		return nil, fmt.Errorf("augmentation requires progressive SDR video transcoding without timestamp rewriting or deinterlacing")
 	}
-	return bridge.New(params.Augmentation, params.AugmentationSource)
+	if syncOnly && params.StartTimeTs != 0 {
+		return nil, fmt.Errorf("sync ingest requires start_time_ts=0")
+	}
+	config := params.Augmentation
+	if config.TGI != nil {
+		source, ok := params.AugmentationSource.(augmentors.ReferenceSource)
+		if !ok {
+			return nil, fmt.Errorf("TGI synchronization requires a reference source")
+		}
+		var err error
+		config, err = tgi.PrepareConfig(config, source.FrameRate())
+		if err != nil {
+			return nil, err
+		}
+	}
+	return bridge.New(config, params.AugmentationSource)
 }
 
 func initCAugmentation(params *C.xcparams_t, h *bridge.Handle) {
@@ -37,4 +55,9 @@ func initCAugmentation(params *C.xcparams_t, h *bridge.Handle) {
 //export AVPipeAugmentAt
 func AVPipeAugmentAt(handle C.uintptr_t, pts90k C.int64_t, out *C.aug_metadata) C.int {
 	return C.int(bridge.At(uintptr(handle), int64(pts90k), unsafe.Pointer(out)))
+}
+
+//export AVPipeAugmentQuery
+func AVPipeAugmentQuery(handle C.uintptr_t, request *C.aug_request, out *C.aug_metadata) C.int {
+	return C.int(bridge.Query(uintptr(handle), unsafe.Pointer(request), unsafe.Pointer(out)))
 }

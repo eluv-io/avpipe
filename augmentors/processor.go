@@ -11,6 +11,9 @@ import (
 type Position struct{ PTS90k int64 }
 
 type Metadata struct {
+	Key           string
+	Frame         uint64
+	HasFrame      bool
 	Document      []byte
 	Mask          []byte
 	Width, Height int
@@ -38,13 +41,17 @@ type Creative struct {
 }
 
 type Config struct {
-	Kind          string     `json:"kind"`
-	Library       string     `json:"library"`
-	Rate          FrameRate  `json:"rate"`
-	CUDADevice    int        `json:"cuda_device"`
-	Creatives     []Creative `json:"creatives"`
-	WaitMS        int        `json:"wait_ms,omitempty"`
-	FailOnMissing bool       `json:"fail_on_missing,omitempty"`
+	// In sync-only jobs, OnSync runs on the video worker with a detached snapshot. It may publish
+	// recording metadata; it must not query the same source recursively.
+	OnSync        func(SyncInfo) error `json:"-"`
+	Kind          string               `json:"type"`
+	TGI           *TGIConfig           `json:"tgi,omitempty"`
+	Library       string               `json:"-"`
+	Rate          FrameRate            `json:"-"`
+	CUDADevice    int                  `json:"-"`
+	Creatives     []Creative           `json:"-"`
+	WaitMS        int                  `json:"-"`
+	FailOnMissing bool                 `json:"-"`
 }
 
 func (c *Config) Validate() error {
@@ -53,6 +60,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Kind != "tgi" {
 		return fmt.Errorf("unsupported augmentor %q", c.Kind)
+	}
+	if c.TGI != nil && c.TGI.Mode != "render" && c.TGI.SyncMode != "continuous" && c.TGI.SyncMode != "once" {
+		return fmt.Errorf("tgi.sync_mode must be continuous or once")
 	}
 	if c.Library == "" || strings.ContainsRune(c.Library, 0) {
 		return fmt.Errorf("augmentor library is required")
@@ -66,7 +76,7 @@ func (c *Config) Validate() error {
 	if c.WaitMS < 0 || c.WaitMS > 60000 {
 		return fmt.Errorf("augmentation wait must be 0..60000 ms")
 	}
-	if len(c.Creatives) == 0 || len(c.Creatives) > 32 {
+	if (len(c.Creatives) == 0 && (c.TGI == nil || c.TGI.Mode != "sync")) || len(c.Creatives) > 32 {
 		return fmt.Errorf("augmentation requires 1..32 creatives")
 	}
 	for _, creative := range c.Creatives {

@@ -21,11 +21,11 @@ func (c *creativeFlags) String() string         { return strings.Join(*c, ",") }
 func (c *creativeFlags) Set(value string) error { *c = append(*c, value); return nil }
 
 type options struct {
-	Video, Manifest, Output, Library, Filter, Preset, CRF, Trace string
-	Creatives                                                    creativeFlags
-	CUDADevice                                                   int
-	VideoDelay, MetadataDelay, CacheWindow, Duration             time.Duration
-	CacheBytes                                                   int64
+	Video, Manifest, Output, Library, Filter, Preset, CRF, Trace, SyncMode string
+	Creatives                                                              creativeFlags
+	CUDADevice                                                             int
+	VideoDelay, MetadataDelay, CacheWindow, Duration                       time.Duration
+	CacheBytes                                                             int64
 }
 
 func main() {
@@ -48,6 +48,7 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	f.StringVar(&o.Filter, "filter", "null", "FFmpeg video filters applied after augmentation")
 	f.StringVar(&o.Preset, "preset", "medium", "libx264 preset")
 	f.StringVar(&o.CRF, "crf", "18", "libx264 CRF")
+	f.StringVar(&o.SyncMode, "sync-mode", "continuous", "synchronization mode: continuous or once")
 	f.StringVar(&o.Trace, "trace", "", "per-frame CSV trace path")
 	f.IntVar(&o.CUDADevice, "cuda-device", -1, "TGI CUDA device (-1 selects current)")
 	f.DurationVar(&o.VideoDelay, "video-delay", time.Second, "initial video holdback relative to metadata")

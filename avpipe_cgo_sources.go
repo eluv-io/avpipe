@@ -19,5 +19,5 @@ import "embed"
 // linking). Verified: binary size is identical whether the embedded payload is a
 // few bytes or the whole source tree.
 //
-//go:embed libavpipe/src/*.c libavpipe/src/*.h libavpipe/include/*.h utils/src/*.c utils/include/*.h
+//go:embed libavpipe/src/*.c libavpipe/src/*.h libavpipe/include/*.h utils/src/*.c utils/include/*.h augmentors/*.c augmentors/*.h augmentors/tgi/*.c augmentors/tgi/*.h augmentors/tgi/sdk/*.h
 var _ embed.FS

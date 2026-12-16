@@ -14,6 +14,7 @@ import "C"
 import (
 	"context"
 	"fmt"
+	_ "github.com/eluv-io/avpipe/augmentors/tgi"
 	"math"
 	"runtime/cgo"
 	"strings"
@@ -90,11 +91,22 @@ func GoReplayNextDocument(handle C.uintptr_t, out *C.replay_document) (result C.
 	return 1
 }
 
-//export GoReplayMetadata
-func GoReplayMetadata(handle C.uintptr_t, key *C.char, out *C.sfa_frame_metadata) (result C.int) {
+//export GoReplayResetDocuments
+func GoReplayResetDocuments(handle C.uintptr_t) (result C.int) {
 	b := cgo.Handle(handle).Value().(*bridge)
 	defer b.recover(&result)
-	m, ok, err := b.callbacks.Metadata(C.GoString(key))
+	if err := b.callbacks.ResetDocuments(); err != nil {
+		b.err = err
+		return -1
+	}
+	return 0
+}
+
+//export GoReplayMetadata
+func GoReplayMetadata(handle C.uintptr_t, r *C.replay_result, out *C.aug_metadata) (result C.int) {
+	b := cgo.Handle(handle).Value().(*bridge)
+	defer b.recover(&result)
+	m, ok, err := b.callbacks.Metadata(C.GoString(&r.key[0]), int64(r.frame_number), r.sync_status == C.int(FixedOffset))
 	if err != nil {
 		b.err = err
 		return -1
@@ -102,6 +114,13 @@ func GoReplayMetadata(handle C.uintptr_t, key *C.char, out *C.sfa_frame_metadata
 	if !ok {
 		return 0
 	}
+	if len(m.Key) > int(C.SFA_DOCUMENT_KEY_MAX) {
+		b.err = fmt.Errorf("metadata key too long")
+		return -1
+	}
+	keyBytes := unsafe.Slice((*byte)(unsafe.Pointer(&r.key[0])), len(r.key))
+	clear(keyBytes)
+	copy(keyBytes, m.Key)
 	if err = b.copyJSON(m.JSON); err == nil {
 		err = b.copy(&b.mask, &b.maskCap, m.Mask)
 	}
@@ -109,16 +128,19 @@ func GoReplayMetadata(handle C.uintptr_t, key *C.char, out *C.sfa_frame_metadata
 		b.err = err
 		return -1
 	}
-	*out = C.sfa_frame_metadata{json: (*C.char)(b.json), json_len: C.int32_t(len(m.JSON))}
+	*out = C.aug_metadata{frame_index: C.uint64_t(m.FrameIndex), json: (*C.char)(b.json), json_len: C.int32_t(len(m.JSON))}
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(&out.key[0])), len(out.key)), m.Key)
+	if m.HasFrame {
+		out.has_frame = 1
+	}
 	if len(m.Mask) > 0 {
 		if m.Width <= 0 || m.Height <= 0 || m.Width > 16384 || m.Height > 16384 || int64(m.Width)*int64(m.Height) != int64(len(m.Mask)) {
 			b.err = fmt.Errorf("invalid reconstructed mask")
 			return -1
 		}
 		out.mask = (*C.uint8_t)(b.mask)
-		out.mask_stride = C.int32_t(m.Width)
-		out.mask_width = C.int32_t(m.Width)
-		out.mask_height = C.int32_t(m.Height)
+		out.width = C.int32_t(m.Width)
+		out.height = C.int32_t(m.Height)
 	}
 	return 1
 }
@@ -178,6 +200,9 @@ func Open(ctx context.Context, config Config, callbacks Callbacks) (*Pipeline, I
 		images[i] = C.sfa_creative{name: str(c.Name), bgra: (*C.uint8_t)(pixels), width: C.int32_t(c.Width), height: C.int32_t(c.Height), stride: C.int32_t(c.Width * 4)}
 	}
 	options := C.replay_config{input: str(config.Input), output: str(config.Output), library: str(config.Library), filter: str(config.Filter), preset: str(config.Preset), crf: str(config.CRF), cuda_device: C.int(config.CUDADevice), n_creatives: C.int(len(images)), creatives: (*C.sfa_creative)(memory), duration90k: C.int64_t(config.Duration90k)}
+	if config.SyncOnce {
+		options.sync_once = 1
+	}
 	if C.replay_open(&p.ptr, &options, C.uintptr_t(p.handle)) != 0 {
 		err := p.failure()
 		p.Close()

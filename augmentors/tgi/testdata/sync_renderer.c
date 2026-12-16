@@ -47,6 +47,9 @@ sfa_status sfa_syncer_push_frame(sfa_syncer *s,const sfa_image *f,int64_t number
  if(!s->stats.frames_seen)s->first=number;
  else if(number!=s->last+1)s->stats.frames_out_of_sequence++;
  s->last=number;s->stats.frames_seen++;
+#ifdef TEST_FAIL_AFTER_ACQUISITION
+ if(s->stats.frames_seen>5)return SFA_INTERNAL;
+#endif
  if(!s->count)s->stats.frames_before_first_document++;
  memset(out,0,sizeof(*out));
  int64_t ordinal=number-s->first;

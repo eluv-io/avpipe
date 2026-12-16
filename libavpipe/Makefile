@@ -23,7 +23,7 @@ OSNAME := $(shell uname -s)
 
 INCDIRS=-I${FFMPEG_DIST}/include -I../utils/include -Iinclude
 
-OBJS=$(SRCS:%.c=$(BINDIR)/%.o) $(BINDIR)/augmentor.o $(BINDIR)/tgi_renderer.o
+OBJS=$(SRCS:%.c=$(BINDIR)/%.o) $(BINDIR)/augmentor.o $(BINDIR)/tgi_renderer.o $(BINDIR)/tgi_session.o
 
 ifdef AVP_VERSION
 VERSION := $(AVP_VERSION)
@@ -74,10 +74,16 @@ ifndef FFMPEG_DIST
 endif
 
 
-$(BINDIR)/augmentor.o: ../augmentors/augmentor.c
+$(BINDIR)/augmentor.o: ../augmentors/augmentor.c ../augmentors/augmentor.h ../augmentors/tgi/session.h
 	@mkdir -p $(BINDIR)
 	gcc ${FLAGS} ${INCDIRS} -c $< -o $@
 
-$(BINDIR)/tgi_renderer.o: ../augmentors/tgi/renderer.c
+$(BINDIR)/tgi_renderer.o: ../augmentors/tgi/renderer.c ../augmentors/tgi/renderer.h ../augmentors/tgi/smartfeed_augmentor.h $(wildcard ../augmentors/tgi/sdk/*.h)
 	@mkdir -p $(BINDIR)
 	gcc ${FLAGS} ${INCDIRS} -c $< -o $@
+
+$(BINDIR)/tgi_session.o: ../augmentors/tgi/session.c ../augmentors/tgi/session.h $(wildcard ../augmentors/tgi/sdk/*.h)
+	@mkdir -p $(BINDIR)
+	gcc ${FLAGS} ${INCDIRS} -c $< -o $@
+
+$(OBJS): include/avpipe_xc.h ../augmentors/augmentor.h

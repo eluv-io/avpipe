@@ -22,8 +22,8 @@ import (
 
 	"github.com/eluv-io/avpipe"
 	"github.com/eluv-io/avpipe/augmentors"
+	"github.com/eluv-io/avpipe/augmentors/tgi"
 	"github.com/eluv-io/avpipe/goavpipe"
-	"github.com/spf13/cobra"
 )
 
 var augmentationNoop = flag.Bool("noop", false, "use the CPU-only no-op SmartFeed library in the ABR integration test")
@@ -90,13 +90,30 @@ func TestAugmentationLivePartABR(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
-	command := &cobra.Command{Use: "elvxc", SilenceUsage: true}
-	if err := InitTranscode(command); err != nil {
+	source, err := tgi.NewDirectorySource(metadata, augmentors.Timeline{Rate: augmentors.FrameRate{Num: 50, Den: 1}, RecordingInputPTS90k: 9000000, MetadataInputPTS90k: 8910000})
+	if err != nil {
 		t.Fatal(err)
 	}
-	cliArgs := []string{"transcode", "--copy-packaging", "ats_ts", "--filename", part, "--format", "dash", "--xc-type", "video", "--encoder", "libx264", "--preset", "ultrafast", "--profile", "high444", "--crf", "0", "--enc-width", "32", "--enc-height", "24", "--video-time-base", "90000", "--video-frame-duration-ts", "1800", "--video-seg-duration-ts", "180000", "--seg-duration", "2", "--force-keyint", "100", "--start-pts", "2700000", "--start-segment", "16", "--start-frag-index", "151", "--fade", "in", "--fade-start-frame", "0", "--fade-end-frame", "1", "--augmentor", "tgi", "--augment-metadata", metadata, "--augment-fps", "50/1", "--augment-library", library, "--augment-recording-input-pts", "9000000", "--augment-metadata-input-pts", "8910000", "--augment-creative", "CourtSide=" + creative}
-	command.SetArgs(cliArgs)
-	if err := command.Execute(); err != nil {
+	params := augmentationAPIParams(t, part, library, source, filepath.Join(dir, "O"))
+	params.Ecodec = "libx264"
+	params.Profile = "high444"
+	params.CrfStr = "0"
+	params.EncWidth = 32
+	params.EncHeight = 24
+	params.VideoFrameDurationTs = 1800
+	params.StartPts = 2700000
+	params.StartSegmentStr = "16"
+	params.StartFragmentIndex = 151
+	params.Fade = "in"
+	params.FadeStartFrame = 0
+	params.FadeEndFrame = 1
+	image, err := tgi.LoadCreative("CourtSide", creative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params.Augmentation.Creatives = []augmentors.Creative{image}
+	goavpipe.InitIOHandler(&elvxcInputOpener{url: part}, nil)
+	if err = avpipe.Xc(params); err != nil {
 		t.Fatal(err)
 	}
 	segments, err := filepath.Glob(filepath.Join(dir, "O", "O*", "chunk-stream0-*.m4s"))
@@ -159,22 +176,14 @@ func TestAugmentationLivePartABR(t *testing.T) {
 	if *augmentationNoop {
 		// Compare the complete decoded output with the ordinary, augmentation-off
 		// job. Every Y/U/V byte must agree across all 15 segments.
-		baseline := &cobra.Command{Use: "elvxc", SilenceUsage: true}
-		if err := InitTranscode(baseline); err != nil {
+		baseline := *params
+		baseline.Augmentation = nil
+		baseline.AugmentationSource = nil
+		goavpipe.InitUrlIOHandler(part, &elvxcInputOpener{}, &elvxcOutputOpener{dir: "O"})
+		if err := os.MkdirAll(filepath.Join(dir, "O"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		end := 0
-		for i, arg := range cliArgs {
-			if arg == "--augmentor" {
-				end = i
-				break
-			}
-		}
-		if end == 0 {
-			t.Fatal("missing augmentation options")
-		}
-		baseline.SetArgs(append([]string(nil), cliArgs[:end]...))
-		if err := baseline.Execute(); err != nil {
+		if err := avpipe.Xc(&baseline); err != nil {
 			t.Fatal(err)
 		}
 		all, err := filepath.Glob(filepath.Join(dir, "O", "O*", "chunk-stream0-*.m4s"))

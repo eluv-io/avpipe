@@ -7,6 +7,7 @@ import "github.com/eluv-io/avpipe/augmentors"
 type Config struct {
 	Input, Output, Library, Filter, Preset, CRF string
 	CUDADevice                                  int
+	SyncOnce                                    bool
 	Duration90k                                 int64
 	Creatives                                   []augmentors.Creative
 }
@@ -19,6 +20,9 @@ type Document struct {
 	JSON []byte
 }
 type Metadata struct {
+	FrameIndex    uint64
+	HasFrame      bool
+	Key           string
 	JSON, Mask    []byte
 	Width, Height int
 }
@@ -36,8 +40,9 @@ type Stats struct {
 	SkippedNoCreative, SkippedNoMask, NotLive                                   uint64
 }
 type Callbacks interface {
+	ResetDocuments() error
 	NextDocument() (Document, bool, error)
-	Metadata(string) (Metadata, bool, error)
+	Metadata(key string, videoFrame int64, fixed bool) (Metadata, bool, error)
 	Trace(Result) error
 }
 
@@ -47,6 +52,7 @@ const (
 	NoOffset        = 6
 	OffsetUnchanged = 7
 	NewOffset       = 8
+	FixedOffset     = 9 // Host lookup using a previously acquired anchor; no SDK match.
 )
 
 func StatusName(status int) string {
@@ -69,6 +75,8 @@ func StatusName(status int) string {
 		return "NO_OFFSET"
 	case OffsetUnchanged:
 		return "OFFSET_UNCHANGED"
+	case FixedOffset:
+		return "FIXED_OFFSET"
 	case NewOffset:
 		return "NEW_OFFSET"
 	default:

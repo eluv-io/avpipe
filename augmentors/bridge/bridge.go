@@ -29,16 +29,27 @@ type Handle struct {
 	closeOnce, releaseOnce sync.Once
 	errMu                  sync.Mutex
 	err                    error
+	anchor                 augmentors.Anchor
+	onSync                 func(augmentors.SyncInfo) error
+	syncState              augmentors.SyncInfo
+	syncInput              *augmentors.SyncInfo
+	partTiming             augmentors.PartTiming
+	observed               bool
 }
 
 func New(config *augmentors.Config, source augmentors.Source) (*Handle, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
+	if config.TGI != nil {
+		if _, ok := source.(augmentors.ReferenceSource); !ok {
+			return nil, fmt.Errorf("TGI synchronization requires a reference source")
+		}
+	}
 	if source == nil {
 		return nil, fmt.Errorf("augmentation metadata source is required")
 	}
-	h := &Handle{source: source, config: (*C.aug_config)(C.calloc(1, C.sizeof_aug_config))}
+	h := &Handle{source: source, onSync: config.OnSync, config: (*C.aug_config)(C.calloc(1, C.sizeof_aug_config))}
 	if h.config == nil {
 		return nil, fmt.Errorf("allocate augmentation configuration")
 	}
@@ -47,14 +58,32 @@ func New(config *augmentors.Config, source augmentors.Source) (*Handle, error) {
 	c.library = C.CString(config.Library)
 	c.fps_num = C.uint32_t(config.Rate.Num)
 	c.fps_den = C.uint32_t(config.Rate.Den)
+	if config.TGI != nil {
+		h.syncState = augmentors.SyncInfo{Version: 1, TimelineID: config.TGI.TimelineID, Rate: config.Rate}
+		if config.TGI.Mode == "sync" {
+			c.mode = 1
+		}
+		if config.TGI.Mode == "render" {
+			c.mode = 2
+			snapshot := config.TGI.SyncInfo.Clone()
+			h.syncInput = &snapshot
+			h.partTiming = *config.TGI.Part
+		}
+		c.sync_mode = 1
+		if config.TGI.SyncMode == "once" {
+			c.sync_mode = 2
+		}
+	}
 	c.cuda_device = C.int(config.CUDADevice)
 	c.wait_ms = C.int(config.WaitMS)
 	if config.FailOnMissing {
 		c.fail_on_missing = 1
 	}
 	c.n_creatives = C.int(len(config.Creatives))
-	c.creatives = (*C.aug_creative)(C.calloc(C.size_t(len(config.Creatives)), C.sizeof_aug_creative))
-	if c.creatives == nil {
+	if len(config.Creatives) > 0 {
+		c.creatives = (*C.aug_creative)(C.calloc(C.size_t(len(config.Creatives)), C.sizeof_aug_creative))
+	}
+	if c.creatives == nil && len(config.Creatives) > 0 {
 		C.free(unsafe.Pointer(c.kind))
 		C.free(unsafe.Pointer(c.library))
 		C.free(unsafe.Pointer(c))
@@ -155,6 +184,10 @@ func At(handle uintptr, pts90k int64, output unsafe.Pointer) (rc int) {
 	default:
 		return h.fail(fmt.Errorf("unknown augmentation source status %d", status))
 	}
+	return h.copyMetadata(m, output)
+}
+
+func (h *Handle) copyMetadata(m *augmentors.Metadata, output unsafe.Pointer) int {
 	if m == nil || len(m.Document) == 0 || len(m.Document) > int(augmentors.DefaultMaxPayload) {
 		return h.fail(fmt.Errorf("invalid augmentation document"))
 	}
@@ -168,11 +201,130 @@ func At(handle uintptr, pts90k int64, output unsafe.Pointer) (rc int) {
 		return h.fail(err)
 	}
 	out := (*C.aug_metadata)(output)
-	*out = C.aug_metadata{json: (*C.char)(h.json), json_len: C.int32_t(len(m.Document))}
+	*out = C.aug_metadata{frame_index: C.uint64_t(m.Frame), json: (*C.char)(h.json), json_len: C.int32_t(len(m.Document))}
+	if len(m.Key) > 63 {
+		return h.fail(fmt.Errorf("metadata key exceeds 63 bytes"))
+	}
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(&out.key[0])), len(out.key)), m.Key)
+	if m.HasFrame {
+		out.has_frame = 1
+	}
 	if m.Mask != nil {
 		out.mask = (*C.uint8_t)(h.mask)
 		out.width = C.int32_t(m.Width)
 		out.height = C.int32_t(m.Height)
 	}
 	return int(C.AUG_READY)
+
+}
+
+// Query is the synchronization callback. The source owns compressed records;
+// this bridge reconstructs only the selected mask and owns C-facing buffers.
+func Query(handle uintptr, request, output unsafe.Pointer) (rc int) {
+	var h *Handle
+	defer func() {
+		if v := recover(); v != nil {
+			rc = int(C.AUG_ERROR)
+			if h != nil {
+				h.fail(fmt.Errorf("augmentation query: %v", v))
+			}
+		}
+	}()
+	h = cgo.Handle(handle).Value().(*Handle)
+	if h.cancelled.Load() {
+		return int(C.AUG_CANCELLED)
+	}
+	source, ok := h.source.(augmentors.ReferenceSource)
+	if !ok {
+		return h.fail(fmt.Errorf("source does not support reference queries"))
+	}
+	q := (*C.aug_request)(request)
+	if q.operation == C.AUG_OBSERVE_FRAME {
+		if !h.observed {
+			p := int64(q.source_pts90k)
+			h.syncState.FirstSourcePTS90k = &p
+			h.observed = true
+			if h.onSync != nil {
+				if err := h.onSync(h.syncState.Clone()); err != nil {
+					return h.fail(err)
+				}
+			}
+		}
+		return int(C.AUG_ABSENT)
+	}
+	if q.operation == C.AUG_PUBLISH_SYNC {
+		effective := int64(q.source_pts90k)
+		h.syncState.Mappings = append(h.syncState.Mappings, augmentors.SyncMapping{Version: uint64(len(h.syncState.Mappings) + 1), Epoch: h.syncState.Epoch, EffectiveFromPTS90k: effective, VideoPTS90k: int64(q.source_pts90k), MetadataFrame: uint64(q.metadata_frame)})
+		if h.onSync != nil {
+			if err := h.onSync(h.syncState.Clone()); err != nil {
+				return h.fail(err)
+			}
+		}
+		return int(C.AUG_ABSENT)
+	}
+	query := augmentors.Request{Operation: augmentors.NextDocument}
+	if q.operation == C.AUG_SELECT_METADATA {
+		query.Operation = augmentors.DocumentByKey
+		if h.config.mode == 1 {
+			query.Operation = augmentors.DocumentIdentityByKey
+		}
+		query.Key = C.GoString(q.key)
+		if h.config.mode == 2 {
+			index, valid, err := h.syncInput.Frame(h.partTiming, int64(q.source_pts90k))
+			if err != nil {
+				return h.fail(err)
+			}
+			if !valid {
+				return int(C.AUG_ABSENT)
+			}
+			query.Operation = augmentors.DocumentByFrame
+			query.Frame = index
+		} else if q.fixed != 0 {
+			index, ok := h.anchor.Frame(int64(q.video_frame))
+			if !ok {
+				return int(C.AUG_ABSENT)
+			}
+			query.Operation = augmentors.DocumentByFrame
+			query.Frame = index
+		}
+	} else if q.operation == C.AUG_RESET_DOCUMENTS {
+		query.Operation = augmentors.ResetDocuments
+		h.syncState.Epoch++
+		if h.onSync != nil {
+			if err := h.onSync(h.syncState.Clone()); err != nil {
+				return h.fail(err)
+			}
+		}
+	} else if q.operation != C.AUG_NEXT_DOCUMENT {
+		return h.fail(fmt.Errorf("unknown reference operation"))
+	}
+	m, status, err := source.Query(query)
+	if h.cancelled.Load() {
+		return int(C.AUG_CANCELLED)
+	}
+	if err != nil {
+		return h.fail(err)
+	}
+	if q.operation == C.AUG_RESET_DOCUMENTS {
+		return int(C.AUG_ABSENT)
+	}
+	if status == augmentors.Absent {
+		return int(C.AUG_ABSENT)
+	}
+	if status == augmentors.NotYet {
+		return int(C.AUG_NOT_YET)
+	}
+	if status != augmentors.Available {
+		return h.fail(fmt.Errorf("invalid reference status"))
+	}
+	if q.operation == C.AUG_SELECT_METADATA && h.config.mode == 1 && (m == nil || !m.HasFrame) {
+		return h.fail(fmt.Errorf("sync publication requires metadata frame identity"))
+	}
+	if q.operation == C.AUG_SELECT_METADATA && q.fixed == 0 && h.config.sync_mode == 2 && h.config.mode != 2 {
+		if m == nil || !m.HasFrame {
+			return h.fail(fmt.Errorf("once synchronization requires metadata frame identity"))
+		}
+		h.anchor = augmentors.Anchor{Video: int64(q.video_frame), Metadata: m.Frame}
+	}
+	return h.copyMetadata(m, output)
 }
