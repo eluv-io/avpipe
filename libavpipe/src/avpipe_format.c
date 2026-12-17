@@ -98,7 +98,8 @@ is_live_source_udp(
 }
 
 /*
- * True if the input timestamps can start at any value: live sources and MPEG-TS files.
+ * True if input timestamps can start at an arbitrary non-zero PTS (live sources and MPEG-TS files),
+ * meaning fmp4-segment outputs must rebase timestamps to 0 before segmenting.
  */
 int
 has_arbitrary_start_pts(
@@ -112,9 +113,10 @@ has_arbitrary_start_pts(
 }
 
 /*
- * Find the video stream whose first key frame marks the start of the output, or -1 if there is none.
- * Audio-only jobs on an MPEG-TS file need one too: the matching video is usually made by a separate job,
- * and both have to start at the same point.
+ * Return the video stream index whose first key frame marks the start of output, or -1 if none.
+ * Audio-only jobs on MPEG-TS files (where video_stream_index is -1) fall back to the first probed
+ * video stream so separate audio and video mezzanine jobs start at the same key frame. Live sources
+ * skip the fallback and rely on explicit sync_audio_to_stream_id.
  */
 int
 find_sync_stream_index(
@@ -127,7 +129,8 @@ find_sync_stream_index(
 
     for (int i = 0; i < decoder_context->format_context->nb_streams && i < MAX_STREAMS; i++) {
         const AVCodecParameters *codecpar = decoder_context->format_context->streams[i]->codecpar;
-        /* The width is 0 if no video was found while probing; waiting for a key frame would drop all the audio */
+        /* Skip declared video streams that produced no video frames during probe (width == 0);
+         * waiting for a key frame on an empty stream would drop all audio. */
         if (codecpar->codec_type == AVMEDIA_TYPE_VIDEO && codecpar->width > 0)
             return i;
     }

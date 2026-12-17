@@ -226,6 +226,7 @@ prepare_decoder(
     decoder_context->in_handlers = in_handlers;
     decoder_context->inctx = inctx;
     decoder_context->video_stream_index = -1;
+    decoder_context->sync_stream_index = -1;
     decoder_context->data_scte35_stream_index = -1;
     decoder_context->data_stream_index = -1;
     for (int j=0; j<MAX_STREAMS; j++) {
@@ -2269,7 +2270,7 @@ should_extract_frame(
                 decoder_context->stream[decoder_context->video_stream_index]->time_base.den;
         }
         const int64_t time_past = frame->pts - encoder_context->video_last_pts_sent_encode;
-        if (time_past >= interval || encoder_context->first_encoding_video_pts == -1) {
+        if (time_past >= interval || encoder_context->first_encoding_video_pts == AV_NOPTS_VALUE) {
             return 1;
         }
     }
@@ -2402,7 +2403,8 @@ encode_frame(
         // Adjust PTS if input stream starts at an arbitrary value (i.e mostly for MPEG-TS/RTMP)
         if (has_arbitrary_start_pts(decoder_context) && !strcmp(params->format, "fmp4-segment")) {
             if (stream_index == decoder_context->video_stream_index) {
-                if (encoder_context->first_encoding_video_pts == -1) {
+                if (encoder_context->first_encoding_video_pts == AV_NOPTS_VALUE &&
+                    frame->pts != AV_NOPTS_VALUE) {
                     /* Remember the first video PTS to use as an offset later */
                     encoder_context->first_encoding_video_pts = frame->pts;
                     elv_log("PTS first_encoding_video_pts=%"PRId64" dec=%"PRId64" pktdts=%"PRId64" first_read_packet_pts=%"PRId64" stream=%d:%s",
@@ -2413,16 +2415,21 @@ encode_frame(
                 }
 
                 // Adjust video frame pts such that first frame sent to the encoder has PTS 0
-                if (frame->pts != AV_NOPTS_VALUE)
-                    frame->pts -= encoder_context->first_encoding_video_pts;
-                if (frame->pkt_dts != AV_NOPTS_VALUE)
-                    frame->pkt_dts -= encoder_context->first_encoding_video_pts;
-                if (frame->best_effort_timestamp != AV_NOPTS_VALUE)
-                    frame->best_effort_timestamp -= encoder_context->first_encoding_video_pts;
+                if (encoder_context->first_encoding_video_pts != AV_NOPTS_VALUE) {
+                    if (frame->pts != AV_NOPTS_VALUE)
+                        frame->pts -= encoder_context->first_encoding_video_pts;
+                    if (frame->pkt_dts != AV_NOPTS_VALUE)
+                        frame->pkt_dts -= encoder_context->first_encoding_video_pts;
+                    if (frame->best_effort_timestamp != AV_NOPTS_VALUE)
+                        frame->best_effort_timestamp -= encoder_context->first_encoding_video_pts;
+                }
             }
             else if (selected_decoded_audio(decoder_context, stream_index) >= 0) {
-                /* By encoder index: join, merge and pan have one output, but stream_index varies between its frames */
-                if (encoder_context->first_encoding_audio_pts[index] == AV_NOPTS_VALUE) {
+                /* Index by encoder output (index), not input stream_index: join, merge and pan
+                 * produce a single output stream (index 0) whose frames arrive under whichever
+                 * input stream_index triggered the filter sink. */
+                if (encoder_context->first_encoding_audio_pts[index] == AV_NOPTS_VALUE &&
+                    frame->pts != AV_NOPTS_VALUE) {
                     /* Remember the first audio PTS to use as an offset later */
                     encoder_context->first_encoding_audio_pts[index] = frame->pts;
                     elv_log("PTS stream_index=%d first_encoding_audio_pts=%"PRId64" dec=%"PRId64" first_read_packet_pts=%"PRId64" stream=%d:%s",
@@ -2433,12 +2440,14 @@ encode_frame(
                 }
 
                 // Adjust audio frame pts such that first frame sent to the encoder has PTS 0
-                if (frame->pts != AV_NOPTS_VALUE) {
-                    frame->pts -= encoder_context->first_encoding_audio_pts[index];
-                    frame->pkt_dts = frame->pts;
+                if (encoder_context->first_encoding_audio_pts[index] != AV_NOPTS_VALUE) {
+                    if (frame->pts != AV_NOPTS_VALUE) {
+                        frame->pts -= encoder_context->first_encoding_audio_pts[index];
+                        frame->pkt_dts = frame->pts;
+                    }
+                    if (frame->best_effort_timestamp != AV_NOPTS_VALUE)
+                        frame->best_effort_timestamp -= encoder_context->first_encoding_audio_pts[index];
                 }
-                if (frame->best_effort_timestamp != AV_NOPTS_VALUE)
-                    frame->best_effort_timestamp -= encoder_context->first_encoding_audio_pts[index];
             }
         }
 
@@ -2457,7 +2466,7 @@ encode_frame(
         // Special case to extract the first frame image
         if (params->xc_type == xc_extract_images &&
             params->extract_images_sz == 0 &&
-            encoder_context->first_encoding_video_pts == -1) {
+            encoder_context->first_encoding_video_pts == AV_NOPTS_VALUE) {
             encoder_context->first_encoding_video_pts = frame->pts;
         }
 
@@ -2706,7 +2715,8 @@ end_encode_frame:
 }
 
 /*
- * Shift a packet so that the first packet of its stream has PTS 0, like encode_frame() does for frames.
+ * Rebase a stream's bypass packets so its first packet has PTS 0 (shifting DTS by the same
+ * offset to preserve composition delay), matching encode_frame() for transcoded frames.
  */
 static void
 rebase_bypass_packet(
@@ -2717,12 +2727,11 @@ rebase_bypass_packet(
     int64_t *first_pts = is_audio ?
         &encoder_context->first_encoding_audio_pts[packet->stream_index] :
         &encoder_context->first_encoding_video_pts;
-    const int64_t unset = is_audio ? AV_NOPTS_VALUE : -1;
 
     if (packet->pts == AV_NOPTS_VALUE || packet->dts == AV_NOPTS_VALUE)
         return;
 
-    if (*first_pts == unset) {
+    if (*first_pts == AV_NOPTS_VALUE) {
         *first_pts = packet->pts;
         elv_log("PTS first bypass pts=%"PRId64" dts=%"PRId64" stream_index=%d",
             packet->pts, packet->dts, packet->stream_index);
@@ -3569,14 +3578,21 @@ skip_until_start_time_pts(
 }
 
 /*
- * The streams are unwrapped separately, so audio and video can be one wrap apart if the input starts right at
- * the wrap point, for example first video PTS 8,589,927,600 and first audio PTS 2,788.
+ * Return 1 if packet->pts precedes first_key_frame_pts (or is unset).
+ *
+ * Each stream's pts_unwrapper tracks 33-bit MPEG-TS wraps independently, so if the input starts
+ * straddling the 2^33 wrap boundary (8,589,934,592; e.g. video at 8,589,927,600 and audio at
+ * 2,788), the unwrapped timelines can differ by one wrap modulus. Comparing modulo wrap_modulus
+ * handles that offset.
  */
 static int
 is_before_key_frame(
     coderctx_t *decoder_context,
     AVPacket *packet)
 {
+    if (packet->pts == AV_NOPTS_VALUE)
+        return 1;
+
     int64_t wrap_modulus = decoder_context->pts_unwrapper[packet->stream_index].wrap_modulus;
 
     if (wrap_modulus > 0)
@@ -3585,10 +3601,10 @@ is_before_key_frame(
 }
 
 /*
- * Returns 1 if audio and video have to start at the first video key frame.
- * Only for fmp4-segment, where each stream is shifted to start at 0 on its own:
- * - live sources, if enabled with sync_audio_to_stream_id
- * - MPEG-TS files that have video
+ * Return 1 if streams must be trimmed to start at the first video key frame.
+ * Applies only to fmp4-segment, where each stream is independently rebased to PTS 0:
+ * - live sources when sync_audio_to_stream_id >= 0
+ * - MPEG-TS files that have a video sync stream
  */
 static int
 needs_av_sync(
@@ -3619,7 +3635,7 @@ skip_for_sync(
     if (stream_index == decoder_context->sync_stream_index) {
         /* first_key_frame_pts points to first video key frame. */
         if (decoder_context->first_key_frame_pts == AV_NOPTS_VALUE &&
-            input_packet->flags == AV_PKT_FLAG_KEY) {
+            (input_packet->flags & AV_PKT_FLAG_KEY)) {
             avpipe_io_handler_t *in_handlers = decoder_context->in_handlers;
             decoder_context->first_key_frame_pts = input_packet->pts;
             decoder_context->inctx->first_key_frame_pts = decoder_context->first_key_frame_pts;
@@ -4171,7 +4187,7 @@ avpipe_xc(
     encoder_context->audio_duration = -1;
     encoder_context->video_encoder_prev_pts = -1;
     decoder_context->first_decoding_video_pts = AV_NOPTS_VALUE;
-    encoder_context->first_encoding_video_pts = -1;
+    encoder_context->first_encoding_video_pts = AV_NOPTS_VALUE;
     encoder_context->video_pts = AV_NOPTS_VALUE;
 
     for (int j=0; j<MAX_STREAMS; j++) {
@@ -4325,7 +4341,7 @@ avpipe_xc(
                 in_handlers->avpipe_stater(inctx, input_packet->stream_index, in_stat_video_frame_read);
 
             if (decoder_context->first_key_frame_pts == AV_NOPTS_VALUE &&
-                    input_packet->flags == AV_PKT_FLAG_KEY) {
+                    (input_packet->flags & AV_PKT_FLAG_KEY)) {
                 decoder_context->first_key_frame_pts = input_packet->pts;
                 decoder_context->inctx->first_key_frame_pts = decoder_context->first_key_frame_pts;
                 elv_log("PTS first_key_frame_pts=%"PRId64" sidx=%d flags=%d dts=%"PRId64,

@@ -23,11 +23,11 @@ const (
 	tsStartFrameSec = 1024.0 / 48000 // One AAC frame
 )
 
-// TestMezTsFileStart makes mezzanines from MPEG-TS files that were cut out of a longer stream: the timestamps start
-// far from 0 and the first second of video comes before the first key frame. Parts have to be cut at the segment
-// duration from the start of the output, and audio and video have to start at the same point of the source.
-//
-// Audio and video end together in the source, so they started together if their total durations match.
+// TestMezTsFileStart verifies fmp4-segment mezzanine generation from mid-stream MPEG-TS cuts, where
+// timestamps start far from 0 and ~1s of undecodable video precedes the first key frame. Output parts
+// must be cut at the target segment duration from the start of the output, with audio and video aligned
+// to the first video key frame. Because source audio and video end together, matching total durations
+// confirms they started at the same point.
 func TestMezTsFileStart(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -41,12 +41,13 @@ func TestMezTsFileStart(t *testing.T) {
 
 	source := filepath.Join(dir, "source.ts")
 	makeTsCut(t, ffmpeg, ffprobe, source, "2822", "48000", true)
-	// Audio starts 0.1 s before the timestamps wrap (at 95443.718) and video 0.1 s after
+	// Audio starts ~0.1s before the 33-bit PTS wrap (95443.718s) and video ~0.1s after
 	wrapped := filepath.Join(dir, "wrapped.ts")
 	makeTsCut(t, ffmpeg, ffprobe, wrapped, "95441.36", "48000", true)
 	audioOnly := filepath.Join(dir, "audio_only.ts")
 	makeTsCut(t, ffmpeg, ffprobe, audioOnly, "2822", "48000", false)
-	// Tracks with different frame durations, so that joined frames complete on packets of either track
+	// Different sample rates (48 kHz and 44.1 kHz) so the join filter emits frames on packets from
+	// either input stream, exercising per-output-stream PTS rebasing in encode_frame
 	mixedRates := filepath.Join(dir, "mixed_rates.ts")
 	makeTsCut(t, ffmpeg, ffprobe, mixedRates, "2822", "44100", true)
 
@@ -101,14 +102,15 @@ func TestMezTsFileStart(t *testing.T) {
 			}
 			for _, prefix := range tc.audio {
 				audioSec := requirePartDurations(t, ffprobe, outputDir, prefix, "a:0", tsStartFrameSec+0.001)
-				// The encoder adds a frame of priming
+				// Allow up to 3 AAC frames for keyframe-boundary quantization and encoder priming
 				require.InDelta(t, sourceSec, audioSec, 3*tsStartFrameSec, "%s starts with the video", prefix)
 			}
 		})
 	}
 }
 
-// requirePartDurations checks that all parts except the last one have the segment duration and returns the sum.
+// requirePartDurations checks that 3 parts were written, that all but the last match tsStartSegSec,
+// and returns their combined duration.
 func requirePartDurations(t *testing.T, ffprobe, dir, prefix, selector string, tolerance float64) (total float64) {
 	t.Helper()
 	parts := captureParts(t, dir, prefix)
@@ -128,8 +130,8 @@ func requirePartDurations(t *testing.T, ffprobe, dir, prefix, selector string, t
 	return total
 }
 
-// makeTsCut generates 25 s of MPEG-TS at the given timestamp offset and drops the first second, which leaves a
-// second of video that can't be decoded before the next key frame.
+// makeTsCut generates 25s of MPEG-TS at the given timestamp offset and drops the first second,
+// leaving ~1s of undecodable video before the first key frame in the cut file.
 func makeTsCut(t *testing.T, ffmpeg, ffprobe, dst, offset, secondAudioRate string, video bool) {
 	t.Helper()
 	full := dst + ".full"

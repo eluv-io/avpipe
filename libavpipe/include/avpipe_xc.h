@@ -429,7 +429,7 @@ typedef struct coderctx_t {
     avp_live_proto_t live_proto;        /* Live source protocol: MPEGTS, RTMP, SRT, RTP */
     avp_container_t  live_container;    /* Supported live source containers MPEGTS and FLV */
 
-    int     sync_stream_index;          /* Video stream that audio is synced to, -1 if there is none */
+    int     sync_stream_index;          /* Video stream whose first key frame defines the start point, or -1 if none */
     int     is_av_synced[MAX_STREAMS];  /* Set to 1 for each audio stream that has reached the first video key frame */
     int     frame_duration;             /* Will be > 0 if parameter set_equal_fduration is set and doing mez making */
     int     calculated_frame_duration;  /* Approximate/real frame duration of video stream, will be used to fill video frames */
@@ -504,9 +504,11 @@ typedef enum video_layout_t {
 //     enc_width, enc_height, bitdepth, profile, level and video_refs must match the stream it describes; B-frames
 //     follow the format (off for fmp4-segment, fmp4, dash and hls). Probe reports profile, level and refs in the
 //     units these fields take.
-//   * sync_audio_to_stream_id makes a live fmp4-segment job drop everything before the first video key frame, so
-//     that audio and video start together. MPEG-TS files are always handled that way and ignore the parameter,
-//     also in audio-only jobs, which use the first video stream of the file.
+//   * sync_audio_to_stream_id (fmp4-segment only): drops video and audio packets before the first video key frame
+//     so separate audio/video streams start at the same point.
+//     - Live sources: enabled when >= 0 (must match the video stream ID), disabled when -1.
+//     - MPEG-TS files: always enabled when a video stream is present, even if -1. Audio-only jobs use
+//       sync_audio_to_stream_id when stream_id is also set, and otherwise fall back to the first video stream.
 typedef struct xcparams_t {
     char    *url;                   // URL of the input for transcoding
     int     bypass_transcoding;     // if 0 means do transcoding, otherwise bypass transcoding (only copy)
@@ -566,7 +568,7 @@ typedef struct xcparams_t {
 
     int         audio_index[MAX_STREAMS]; // Audio index(s) for mez making, may need to become an array of indexes
     int         n_audio;                    // Number of entries in audio_index
-    int         sync_audio_to_stream_id;    // Live sources only, -1 to disable (see Notes)
+    int         sync_audio_to_stream_id;    // Video stream ID for A/V sync, -1 to disable on live sources (see Notes)
     int         bitdepth;                   // Can be 8, 10, 12
     int         preserve_dolby_vision;      // Preserve Dolby Vision RPU metadata while transcoding
     char        *max_cll;                   // Maximum Content Light Level (HDR only)
