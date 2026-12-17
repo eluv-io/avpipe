@@ -97,6 +97,43 @@ is_live_source_udp(
     }
 }
 
+/*
+ * True if the input timestamps can start at any value: live sources and MPEG-TS files.
+ */
+int
+has_arbitrary_start_pts(
+    coderctx_t *ctx)
+{
+    if (is_live_source(ctx))
+        return 1;
+
+    const AVInputFormat *iformat = ctx->format_context ? ctx->format_context->iformat : NULL;
+    return iformat && iformat->name && !strcmp(iformat->name, "mpegts");
+}
+
+/*
+ * Find the video stream whose first key frame marks the start of the output, or -1 if there is none.
+ * Audio-only jobs on an MPEG-TS file need one too: the matching video is usually made by a separate job,
+ * and both have to start at the same point.
+ */
+int
+find_sync_stream_index(
+    coderctx_t *decoder_context)
+{
+    if (decoder_context->video_stream_index >= 0 ||
+        is_live_source(decoder_context) ||
+        !has_arbitrary_start_pts(decoder_context))
+        return decoder_context->video_stream_index;
+
+    for (int i = 0; i < decoder_context->format_context->nb_streams && i < MAX_STREAMS; i++) {
+        const AVCodecParameters *codecpar = decoder_context->format_context->streams[i]->codecpar;
+        /* The width is 0 if no video was found while probing; waiting for a key frame would drop all the audio */
+        if (codecpar->codec_type == AVMEDIA_TYPE_VIDEO && codecpar->width > 0)
+            return i;
+    }
+    return -1;
+}
+
 int
 is_live_container_mpegts(
     coderctx_t *ctx)
