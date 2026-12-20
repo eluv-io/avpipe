@@ -4,6 +4,11 @@ For avpipe/elvxc egress augmentation of live parts, see [AUGMENTORS.md](AUGMENTO
 
 For the architecture and implementation plan, see [DESIGN.md](DESIGN.md).
 
+The [metadata provider tool and sample](tgi/metadata-provider/README.md) creates,
+inspects, and uploads MADS with paced HTTP batches. Run it from the repository
+or generate a standalone distribution with
+`scripts/export-tgi-metadata-provider.py`.
+
 These Go packages implement [MADS](mads.md) creation and parsing
 independently of avpipe, FFmpeg, CUDA, and renderer libraries. The
 [Go sample](tgi/sample/README.md) supplies this metadata to a C video pipeline;

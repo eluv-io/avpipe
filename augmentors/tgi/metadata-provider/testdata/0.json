@@ -1,0 +1,18 @@
+{
+  "processingWidth": 4,
+  "processingHeight": 4,
+  "isLive": true,
+  "hasMask": true,
+  "timecode": "00:00:00:00",
+  "placeholders": {
+    "example": {
+      "name": "CourtSide",
+      "corners": [
+        {"x": 0, "y": 0},
+        {"x": 4, "y": 0},
+        {"x": 4, "y": 4},
+        {"x": 0, "y": 4}
+      ]
+    }
+  }
+}

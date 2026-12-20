@@ -1,5 +1,8 @@
 # Live TGI synchronization and rendering sample
 
+For metadata generation, inspection, and paced HTTP upload, see the companion
+[metadata provider tool and sample](../metadata-provider/README.md).
+
 One Go executable replays a video source and stored MADS parts as live inputs,
 finds their correspondence with TGI's syncer, and renders a video MP4. The
 manifest is **plain text, one metadata part path per line, in chronological
