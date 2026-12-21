@@ -3,18 +3,23 @@ package augmentors
 import (
 	"fmt"
 	"math/big"
+	"time"
 )
 
 // SyncInfo is portable recording metadata. Source PTS is always unwrapped 90k
 // presentation time, independent of output timestamps and segment numbering.
 type SyncInfo struct {
-	Version           int           `json:"version"`
-	TimelineID        string        `json:"timeline_id"`
-	Rate              FrameRate     `json:"rate"`
-	Epoch             uint64        `json:"epoch"`
-	FirstSourcePTS90k *int64        `json:"first_source_pts90k,omitempty"`
-	Mappings          []SyncMapping `json:"mappings"`
-	Parts             []PartTiming  `json:"parts,omitempty"`
+	Version           int       `json:"version"`
+	TimelineID        string    `json:"timeline_id"`
+	Rate              FrameRate `json:"rate"`
+	Epoch             uint64    `json:"epoch"`
+	FirstSourcePTS90k *int64    `json:"first_source_pts90k,omitempty"`
+	// LastUpdated records an SDK pairing consistent with the current mapping.
+	// LastChanged advances only when the PTS-to-frame relationship changes.
+	LastUpdated time.Time     `json:"last_updated,omitzero"`
+	LastChanged time.Time     `json:"last_changed,omitzero"`
+	Mappings    []SyncMapping `json:"mappings"`
+	Parts       []PartTiming  `json:"parts,omitempty"`
 }
 type SyncMapping struct {
 	Version             uint64 `json:"version"`
@@ -90,11 +95,15 @@ func (s SyncInfo) Frame(part PartTiming, localPTS90k int64) (uint64, bool, error
 	if selected == nil {
 		return 0, false, nil
 	}
-	n := new(big.Int).Sub(source, big.NewInt(selected.VideoPTS90k))
+	return selected.frame(source.Int64(), s.Rate)
+}
+
+func (m SyncMapping) frame(pts int64, rate FrameRate) (uint64, bool, error) {
+	n := new(big.Int).Sub(big.NewInt(pts), big.NewInt(m.VideoPTS90k))
 	negative := n.Sign() < 0
 	n.Abs(n)
-	n.Mul(n, new(big.Int).SetUint64(uint64(s.Rate.Num)))
-	divisor := new(big.Int).SetUint64(uint64(s.Rate.Den) * 90000)
+	n.Mul(n, new(big.Int).SetUint64(uint64(rate.Num)))
+	divisor := new(big.Int).SetUint64(uint64(rate.Den) * 90000)
 	if divisor.Sign() == 0 {
 		return 0, false, fmt.Errorf("invalid synchronization rate")
 	}
@@ -103,7 +112,7 @@ func (s SyncInfo) Frame(part PartTiming, localPTS90k int64) (uint64, bool, error
 	if negative {
 		n.Neg(n)
 	}
-	n.Add(n, new(big.Int).SetUint64(selected.MetadataFrame))
+	n.Add(n, new(big.Int).SetUint64(m.MetadataFrame))
 	if n.Sign() < 0 {
 		return 0, false, nil
 	}
@@ -111,4 +120,68 @@ func (s SyncInfo) Frame(part PartTiming, localPTS90k int64) (uint64, bool, error
 		return 0, false, fmt.Errorf("metadata index overflow")
 	}
 	return n.Uint64(), true, nil
+}
+
+// ObservePair accepts a new SDK offset or confirms a held offset. A held
+// offset alone (without a paired document) must never refresh the timestamps.
+func (s *SyncInfo) ObservePair(pts int64, frame uint64, newOffset bool, now time.Time) (bool, error) {
+	predicted, valid, err := s.Frame(PartTiming{Epoch: s.Epoch}, pts)
+	if err != nil {
+		return false, err
+	}
+	if !valid || predicted != frame {
+		if !newOffset {
+			return false, nil
+		}
+		s.Mappings = append(s.Mappings, SyncMapping{
+			Version: uint64(len(s.Mappings) + 1), Epoch: s.Epoch, EffectiveFromPTS90k: pts,
+			VideoPTS90k: pts, MetadataFrame: frame,
+		})
+		s.LastChanged = now.UTC()
+	}
+	s.LastUpdated = now.UTC()
+	return true, nil
+}
+
+// FrameRange is a half-open interval of producer frame indices.
+type FrameRange struct{ First, End uint64 }
+
+// FrameRanges splits a video part at mapping changes, excluding any prefix
+// before the first match. A correction may jump in either direction, so the
+// ranges need not be contiguous or sorted by metadata frame.
+func (s SyncInfo) FrameRanges(part PartTiming, duration90k int64) ([]FrameRange, error) {
+	if err := s.Validate(); err != nil {
+		return nil, err
+	}
+	end := part.SourcePTS90k + duration90k
+	if duration90k <= 0 || end <= part.SourcePTS90k {
+		return nil, fmt.Errorf("invalid part duration or PTS overflow")
+	}
+	var ranges []FrameRange
+	for i, m := range s.Mappings {
+		if m.Epoch != part.Epoch || m.EffectiveFromPTS90k >= end {
+			continue
+		}
+		start, stop := max(part.SourcePTS90k, m.EffectiveFromPTS90k), end
+		if i+1 < len(s.Mappings) && s.Mappings[i+1].Epoch == part.Epoch {
+			stop = min(stop, s.Mappings[i+1].EffectiveFromPTS90k)
+		}
+		if stop <= start {
+			continue
+		}
+		// Evaluate both endpoints using this mapping, including the exclusive
+		// end where a later mapping may already be in effect.
+		first, _, err := m.frame(start, s.Rate)
+		if err != nil {
+			return nil, err
+		}
+		limit, ok, err := m.frame(stop, s.Rate)
+		if err != nil {
+			return nil, err
+		}
+		if ok && limit > first {
+			ranges = append(ranges, FrameRange{first, limit})
+		}
+	}
+	return ranges, nil
 }

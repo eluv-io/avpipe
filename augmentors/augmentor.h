@@ -32,7 +32,7 @@ typedef struct aug_metadata {
 enum { AUG_ERROR=-1, AUG_CANCELLED=-2, AUG_ABSENT=0, AUG_READY=1, AUG_NOT_YET=2 };
 typedef int (*aug_at_f)(uintptr_t handle, int64_t recording_pts90k, aug_metadata *out);
 
-enum { AUG_NEXT_DOCUMENT=1, AUG_SELECT_METADATA=2, AUG_RESET_DOCUMENTS=3, AUG_OBSERVE_FRAME=4, AUG_PUBLISH_SYNC=5 };
+enum { AUG_NEXT_DOCUMENT=1, AUG_SELECT_METADATA=2, AUG_RESET_DOCUMENTS=3, AUG_OBSERVE_FRAME=4, AUG_PUBLISH_SYNC=5, AUG_CONFIRM_SYNC=6 };
 typedef struct aug_request {
     int operation, fixed;
     int64_t video_frame, source_pts90k;

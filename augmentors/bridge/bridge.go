@@ -14,6 +14,7 @@ import (
 	"runtime/cgo"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/eluv-io/avpipe/augmentors"
@@ -253,9 +254,14 @@ func Query(handle uintptr, request, output unsafe.Pointer) (rc int) {
 		}
 		return int(C.AUG_ABSENT)
 	}
-	if q.operation == C.AUG_PUBLISH_SYNC {
-		effective := int64(q.source_pts90k)
-		h.syncState.Mappings = append(h.syncState.Mappings, augmentors.SyncMapping{Version: uint64(len(h.syncState.Mappings) + 1), Epoch: h.syncState.Epoch, EffectiveFromPTS90k: effective, VideoPTS90k: int64(q.source_pts90k), MetadataFrame: uint64(q.metadata_frame)})
+	if q.operation == C.AUG_PUBLISH_SYNC || q.operation == C.AUG_CONFIRM_SYNC {
+		accepted, err := h.syncState.ObservePair(int64(q.source_pts90k), uint64(q.metadata_frame), q.operation == C.AUG_PUBLISH_SYNC, time.Now())
+		if err != nil {
+			return h.fail(err)
+		}
+		if !accepted {
+			return int(C.AUG_ABSENT)
+		}
 		if h.onSync != nil {
 			if err := h.onSync(h.syncState.Clone()); err != nil {
 				return h.fail(err)

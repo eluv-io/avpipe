@@ -1,6 +1,7 @@
 //go:build ignore
 
 #include "augmentor.h"
+#include "elv_log.h"
 #include "tgi/renderer.h"
 #include "tgi/session.h"
 #include <libavutil/mathematics.h>
@@ -18,6 +19,7 @@ struct aug_stage {
     aug_at_f at;
     aug_query_f query;
     int observed;
+    uint64_t missing_run;
     uintptr_t handle;
     char error[512];
 };
@@ -63,6 +65,14 @@ int aug_process(aug_stage *s, AVFrame *frame, int64_t pts90k, volatile int *canc
         int64_t frame_number=av_rescale_q(pts90k,(AVRational){1,90000},(AVRational){s->config->fps_den,s->config->fps_num});
         int rc=tgi_session_process(s->session,frame,pts90k,frame_number,cancelled,&result);
         if (rc<0) snprintf(s->error,sizeof(s->error),"%s",tgi_session_error(s->session));
+        if (rc==0 && s->config->mode==2) {
+            if (!result.metadata_found) {
+                if (!s->missing_run++) elv_warn("TGI metadata unavailable at part pts90k=%lld",(long long)pts90k);
+            } else if (s->missing_run) {
+                elv_log("TGI metadata resumed at part pts90k=%lld missing=%llu",(long long)pts90k,(unsigned long long)s->missing_run);
+                s->missing_run=0;
+            }
+        }
         return rc;
     }
     int64_t deadline=av_gettime_relative()+(int64_t)(s->config->wait_ms?s->config->wait_ms:1000)*1000;
@@ -93,7 +103,7 @@ void aug_destroy(aug_stage **s) {
     if (!s || !*s) return;
     if ((*s)->session) {
         tgi_session_stats stats={0};tgi_session_get_stats((*s)->session,&stats);
-        fprintf(stderr,"TGI summary frames=%llu augmented=%llu unmodified=%llu unsynced=%llu missing_metadata=%llu offsets=%llu\n",(unsigned long long)stats.frames,(unsigned long long)stats.augmented,(unsigned long long)stats.unmodified,(unsigned long long)stats.unsynced,(unsigned long long)stats.missing,(unsigned long long)stats.offsets);
+        elv_log("TGI summary frames=%llu augmented=%llu unmodified=%llu unsynced=%llu missing_metadata=%llu offsets=%llu\n",(unsigned long long)stats.frames,(unsigned long long)stats.augmented,(unsigned long long)stats.unmodified,(unsigned long long)stats.unsynced,(unsigned long long)stats.missing,(unsigned long long)stats.offsets);
         tgi_session_destroy((*s)->session);
     } else (*s)->renderer.destroy((*s)->renderer.instance);
     free(*s);*s=NULL;

@@ -49,14 +49,22 @@ The CLI requires `fmp4-segment`, one job (`--threads 1`), and no input start-tim
 seek for this first sync-file workflow. Ingest writes ordinary self-contained
 fMP4 parts under `O/O<handle>/`.
 
-`sync_output` is atomically updated on accepted mappings and completed parts.
-It contains:
+`sync_output` is atomically updated on accepted mappings, confirmations, and
+completed parts. The snapshot contains the following fields.
 
 - `version`, `timeline_id`, producer `rate`, and timeline `epoch`;
 - first decoded source presentation PTS, in unwrapped 90 kHz ticks;
-- mapping history: version, epoch, effective source PTS, matched source PTS, and
-  matched MADS frame index;
+- `last_changed` for the first match or a correction to the PTS-to-frame mapping
+- `last_updated` for the most recent accepted document pairing
+- mapping history with version, epoch, effective source PTS, matched source PTS,
+  and matched MADS frame index
 - completed part names and their source/local first presentation PTS pair.
+
+Continuous sync reports a held offset at most once every ten seconds, and only
+when the SDK supplies a document whose frame agrees with the mapping. This
+confirms the pairing without claiming an independent fingerprint match. A
+confirmation preserves the mapping version and effective PTS. Render jobs do
+not expire a mapping based on its age.
 
 Part timing is captured from actual muxer frame statistics and parsed fMP4 sample
 timing, including composition offsets. It does not assume that parts start at
@@ -114,7 +122,7 @@ continues to the normal filters and encoder. Later corrections preserve the
 prior mapping history. This first CLI workflow stops on a detected source
 backward/repeated timestamp; start a new ingest job/timeline after a reset.
 
-## Go API / future Fabric adapter
+## Go API and Fabric adapter
 
 Use `Config.TGI.Mode = "sync"` and `Config.OnSync = func(SyncInfo) error` to
 publish detached mapping snapshots from the video worker. The source is an
@@ -125,9 +133,10 @@ masks. `OnSync` must not recursively query the same source.
 For an ABR job set `Config.TGI.Mode = "render"`, `Config.TGI.SyncInfo` to the
 published recording snapshot, and `Config.TGI.Part` to the part's timing record.
 The metadata source must support frame-index lookup (use an indexed reference).
-A Fabric adapter can keep these objects next to its existing part hashes in the
-edge write token. It need not create local JSON files or run ingest synchronization
-again on an edge node.
+Fabric stores these objects in the edge write token. `SyncInfo.FrameRanges`
+returns half-open producer frame ranges for the video part, split at any
+correction. Egress opens the intersecting MADS parts. A missing document
+leaves that frame unchanged and the next lookup still uses its exact index.
 
 Frame PTS conversion, masks, and file-backed recording helpers are under
 `augmentors/`; SDK-specific processing stays in `augmentors/tgi/`. The SDK ABI is

@@ -31,7 +31,7 @@ struct tgi_session {
     const char *(*sync_error)(sfa_syncer *);
     void (*sync_destroy)(sfa_syncer *);
     int fixed, published, seen_frame;
-    int64_t locked_offset, previous_frame_number;
+    int64_t locked_offset, previous_frame_number, last_report_us;
     tgi_session_stats stats;
 };
 static int tgi_session_fail(tgi_session *p, const char *format, ...) {
@@ -136,7 +136,11 @@ int tgi_session_process(tgi_session *p, AVFrame *f, int64_t pts90k, int64_t fram
     p->stats.frames++;
     if (result.sync_status==SFA_NO_OFFSET) p->stats.unsynced++;
     else if (result.sync_status==SFA_NEW_OFFSET || result.sync_status==SFA_OFFSET_UNCHANGED || p->fixed || p->config->mode==2) {
-        if (result.sync_status==SFA_NEW_OFFSET) p->stats.offsets++;
+        if (result.sync_status==SFA_NEW_OFFSET) {
+            p->stats.offsets++;
+            // A change may arrive before its first usable document.
+            p->published=0;
+        }
         aug_metadata m={0};
         aug_request request={.operation=AUG_SELECT_METADATA,.fixed=p->fixed,.video_frame=result.frame_number,.source_pts90k=pts90k,.key=result.key};
         if (result.key[0] || p->fixed || p->config->mode==2) {
@@ -149,9 +153,17 @@ int tgi_session_process(tgi_session *p, AVFrame *f, int64_t pts90k, int64_t fram
         if (result.metadata_found) {
             if (result.sync_status==SFA_NEW_OFFSET && m.has_frame)
                 fprintf(stderr,"TGI sync video_frame=%lld source_pts90k=%lld sdk_offset=%lld document=%s metadata_frame=%llu\n",(long long)frame_number,(long long)pts90k,(long long)result.offset_pictures,m.key,(unsigned long long)m.frame_index);
-            if (p->config->mode==1 && (!p->published || result.sync_status==SFA_NEW_OFFSET) && m.has_frame) {
-                aug_request report={.operation=AUG_PUBLISH_SYNC,.source_pts90k=pts90k,.metadata_frame=m.frame_index};aug_metadata unused={0};
-                int rc=p->query(p->handle,&report,&unused);if (rc<0) return rc;p->published=1;
+            if (p->config->mode==1 && !p->fixed && m.has_frame) {
+                int64_t now=av_gettime_relative();
+                if (!p->published || now-p->last_report_us>=10*AV_TIME_BASE) {
+                    aug_request report={.operation=p->published?AUG_CONFIRM_SYNC:AUG_PUBLISH_SYNC,
+                                        .source_pts90k=pts90k,.metadata_frame=m.frame_index};
+                    aug_metadata unused={0};
+                    int rc=p->query(p->handle,&report,&unused);
+                    if (rc<0) return rc;
+                    p->published=1;
+                    p->last_report_us=now;
+                }
             }
             if (p->config->mode!=2 && p->config->sync_mode==2 && !p->fixed) {
                 p->locked_offset=result.offset_pictures;p->fixed=1;
