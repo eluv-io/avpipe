@@ -36,6 +36,19 @@ vertical_data_crop_x(uint8_t *vertical_data, int data_len, int frame_idx,
     return 0;
 }
 
+/*
+ * init_video_filters() asks avpipe_overlay.c for the overlay's canvas source.
+ * These tests have no overlay, where the real function adds nothing and
+ * returns 0, so stub it rather than drag avpipe_overlay.c into the test binary.
+ */
+int
+overlay_add_canvas_source(coderctx_t *decoder_context,
+    coderctx_t *encoder_context, AVFilterInOut *outputs)
+{
+    (void)decoder_context; (void)encoder_context; (void)outputs;
+    return 0;
+}
+
 void setUp(void)    {}
 void tearDown(void) {}
 
