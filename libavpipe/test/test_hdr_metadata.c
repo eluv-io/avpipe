@@ -83,6 +83,64 @@ test_content_light_validation(void)
 }
 
 void
+test_nvenc_strips_zero_cll_with_explicit_or_inherited_params(void)
+{
+    const char *max_cll_params[] = {NULL, "", "0,0"};
+
+    for (int i = 0; i < 3; i++) {
+        for (int nonzero = 0; nonzero < 2; nonzero++) {
+            AVCodecContext *encoder = avcodec_alloc_context3(NULL);
+            AVFrame *frame = av_frame_alloc();
+            xcparams_t params = {0};
+            AVFrameSideData *sd;
+            const AVFrameSideData *context_sd;
+            AVContentLightMetadata cll = {0};
+
+            TEST_ASSERT_NOT_NULL(encoder);
+            TEST_ASSERT_NOT_NULL(frame);
+            params.ecodec = "hevc_nvenc";
+            params.max_cll = (char *)max_cll_params[i];
+            cll.MaxCLL = nonzero ? 1000 : 0;
+            cll.MaxFALL = nonzero ? 300 : 0;
+
+            TEST_ASSERT_NOT_NULL(av_mastering_display_metadata_create_side_data(frame));
+            sd = av_frame_new_side_data(frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL,
+                sizeof(cll));
+            TEST_ASSERT_NOT_NULL(sd);
+            memcpy(sd->data, &cll, sizeof(cll));
+            sd = av_frame_side_data_new(&encoder->decoded_side_data,
+                &encoder->nb_decoded_side_data, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL,
+                sizeof(cll), 0);
+            TEST_ASSERT_NOT_NULL(sd);
+            memcpy(sd->data, &cll, sizeof(cll));
+
+            strip_disabled_nvenc_zero_cll(encoder, frame, &params);
+
+            TEST_ASSERT_NOT_NULL(av_frame_get_side_data(frame,
+                AV_FRAME_DATA_MASTERING_DISPLAY_METADATA));
+            sd = av_frame_get_side_data(frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+            if (nonzero) {
+                TEST_ASSERT_NOT_NULL(sd);
+                TEST_ASSERT_EQUAL_MEMORY(&cll, sd->data, sizeof(cll));
+            } else {
+                TEST_ASSERT_NULL(sd);
+            }
+            context_sd = av_frame_side_data_get(encoder->decoded_side_data,
+                encoder->nb_decoded_side_data, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+            if (nonzero) {
+                TEST_ASSERT_NOT_NULL(context_sd);
+                TEST_ASSERT_EQUAL_MEMORY(&cll, context_sd->data, sizeof(cll));
+            } else {
+                TEST_ASSERT_NULL(context_sd);
+            }
+
+            av_frame_free(&frame);
+            avcodec_free_context(&encoder);
+        }
+    }
+}
+
+void
 test_input_hdr10_is_resolved_and_attached_for_nvenc(void)
 {
     AVFormatContext *format = avformat_alloc_context();
@@ -213,6 +271,7 @@ main(void)
     RUN_TEST(test_valid_master_display_round_trip);
     RUN_TEST(test_all_zero_master_display_is_rejected);
     RUN_TEST(test_content_light_validation);
+    RUN_TEST(test_nvenc_strips_zero_cll_with_explicit_or_inherited_params);
     RUN_TEST(test_input_hdr10_is_resolved_and_attached_for_nvenc);
     RUN_TEST(test_explicit_metadata_overrides_input_and_can_disable_cll);
     RUN_TEST(test_hlg_input_does_not_implicitly_enable_hdr10);
