@@ -3487,6 +3487,11 @@ flush_decoder(
                     elv_err("Failed to drain the filter graph ret=%d url=%s", ret, p->url);
                 break;
             }
+            if (!prep_video_frame_before_encode(decoder_context, encoder_context,
+                    buffersink_ctx, filt_frame, stream_index, p)) {
+                av_frame_unref(filt_frame);
+                continue;
+            }
             dump_frame(0, stream_index, "FILT DRAIN", codec_context->frame_num, filt_frame, debug_frame_level);
             ret = encode_frame(decoder_context, encoder_context, filt_frame, stream_index, p, debug_frame_level);
             av_frame_unref(filt_frame);
