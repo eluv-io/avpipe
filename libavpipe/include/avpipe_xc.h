@@ -423,13 +423,14 @@ typedef struct coderctx_t {
     int64_t audio_encoder_prev_pts[MAX_STREAMS]; /* Previous pts for audio output (encoder), per stream - diagnostic only */
     int64_t video_duration;             /* Duration/pts of original frame */
     int64_t audio_duration;             /* Audio duration/pts of original frame when tx_type == tx_all */
-    int64_t first_key_frame_pts;        /* First video key frame pts, used to synchronize audio and video in UDP live streams */
+    int64_t first_key_frame_pts;        /* First video key frame pts, used to synchronize audio and video in live streams and MPEG-TS files */
     int     pts_residue;                /* Residue of pts lost in output */
 
     avp_live_proto_t live_proto;        /* Live source protocol: MPEGTS, RTMP, SRT, RTP */
     avp_container_t  live_container;    /* Supported live source containers MPEGTS and FLV */
 
-    int     is_av_synced;               /* will be set to 1 if audio and video are synced */
+    int     sync_stream_index;          /* Video stream whose first key frame defines the start point, or -1 if none */
+    int     is_av_synced[MAX_STREAMS];  /* Set to 1 for each audio stream that has reached the first video key frame */
     int     frame_duration;             /* Will be > 0 if parameter set_equal_fduration is set and doing mez making */
     int     calculated_frame_duration;  /* Approximate/real frame duration of video stream, will be used to fill video frames */
 
@@ -503,6 +504,11 @@ typedef enum video_layout_t {
 //     enc_width, enc_height, bitdepth, profile, level and video_refs must match the stream it describes; B-frames
 //     follow the format (off for fmp4-segment, fmp4, dash and hls). Probe reports profile, level and refs in the
 //     units these fields take.
+//   * sync_audio_to_stream_id (fmp4-segment only): drops video and audio packets before the first video key frame
+//     so separate audio/video streams start at the same point.
+//     - Live sources: enabled when >= 0 (must match the video stream ID), disabled when -1.
+//     - MPEG-TS files: always enabled when a video stream is present, even if -1. Audio-only jobs use
+//       sync_audio_to_stream_id when stream_id is also set, and otherwise fall back to the first video stream.
 typedef struct xcparams_t {
     char    *url;                   // URL of the input for transcoding
     int     bypass_transcoding;     // if 0 means do transcoding, otherwise bypass transcoding (only copy)
@@ -562,7 +568,7 @@ typedef struct xcparams_t {
 
     int         audio_index[MAX_STREAMS]; // Audio index(s) for mez making, may need to become an array of indexes
     int         n_audio;                    // Number of entries in audio_index
-    int         sync_audio_to_stream_id;    // mpegts only, default is 0
+    int         sync_audio_to_stream_id;    // Video stream ID for A/V sync, -1 to disable on live sources (see Notes)
     int         bitdepth;                   // Can be 8, 10, 12
     int         preserve_dolby_vision;      // Preserve Dolby Vision RPU metadata while transcoding
     char        *max_cll;                   // Maximum Content Light Level (HDR only)

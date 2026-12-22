@@ -28,6 +28,16 @@ is_live_source_udp(
 );
 
 int
+has_arbitrary_start_pts(
+    coderctx_t *ctx
+);
+
+int
+find_sync_stream_index(
+    coderctx_t *decoder_context
+);
+
+int
 is_custom_input(
     coderctx_t *ctx
 );
